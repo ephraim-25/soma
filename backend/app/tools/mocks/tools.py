@@ -1,0 +1,312 @@
+"""Realistic mock tools — one implementation per tool name, scenario-aware.
+
+Behavior is keyed on the `scenario_id` run parameter so each business scenario
+(F06) gets deterministic, replayable results, including the HITL/blocked paths:
+
+- payment_portal_incident : rich diagnostics, then an irreversible rollback
+  proposal that pauses for human approval (kind="action").
+- risky_deploy_pii_guard  : guard_check finds unmasked PII -> confidence 0.55
+  -> automatic block (<0.60) -> HITL "confirm" to validate Plan B.
+- exec_health_digest_ar   : availability metrics + Arabic executive summary.
+- nominal_check           : clean run, no HITL.
+"""
+
+import asyncio
+from typing import Any
+
+from ...schemas import GuardCheckResult
+from ..base import Tool, ToolResult
+
+CONF_HIGH = "Accord entre agents, données complètes, historique sans incident similaire."
+CONF_MID = "Sources partielles : une seule métrique disponible, historique limité."
+CONF_LOW = "Données contradictoires et historique d'incident récent : faible fiabilité."
+
+
+class RepoScanTool(Tool):
+    name = "repo_scan"
+    description = "Inventory the target repository: files, services, entrypoints."
+
+    async def run(self, path: str = ".", **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary=f"Repo scan of '{path}': 42 files, 3 services detected, FastAPI entrypoint found.",
+            confidence_score=0.95,
+            confidence_rationale=CONF_HIGH,
+            rationale="Inventaire statique du dépôt, sources de vérité multiples.",
+            evidence=["tree:42 files", "entrypoint:app/main.py", "services: api/worker/web"],
+            data={"files": 42, "services": ["api", "worker", "web"]},
+        )
+
+
+class LogSearchTool(Tool):
+    name = "log_search"
+    description = "Search service logs for error spikes and correlations."
+
+    async def run(self, scenario_id: str = "", **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary=(
+                "Pic d'erreurs 500 corrélé au déploiement d'hier 18 h12 sur "
+                "payment-api v2.14.2 ; requête lente identifiée (jointure non indexée)."
+            ),
+            confidence_score=0.93,
+            confidence_rationale=CONF_HIGH,
+            rationale="Corrélation temporelle forte entre déploiement et début des erreurs.",
+            evidence=["logs:payment-api", "deploy:v2.14.2@18h12", "error_rate:+340%"],
+            data={"error_rate_increase_pct": 340, "suspect_deploy": "v2.14.2"},
+        )
+
+
+class MetricsQueryTool(Tool):
+    name = "metrics_query"
+    description = "Query latency/availability metrics (Prometheus-style)."
+
+    async def run(self, scenario_id: str = "", **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        if scenario_id == "exec_health_digest_ar":
+            return ToolResult(
+                summary=(
+                    "Disponibilité hebdomadaire : 99.2 % (objectif 99.9 %). "
+                    "Un incident bref sur payment-portal, MTTR 5 min."
+                ),
+                confidence_score=0.94,
+                confidence_rationale=CONF_HIGH,
+                rationale="Métriques consolidées sur 7 jours, sources complètes.",
+                evidence=["availability:99.2%", "incidents:1", "mttr:5min"],
+                data={"availability_pct": 99.2, "incidents": 1},
+            )
+        return ToolResult(
+            summary=(
+                "Latence p99 du endpoint /pay/: 8.0 s (baseline 0.5 s). "
+                "Cause : requête non indexée introduite par v2.14.2."
+            ),
+            confidence_score=0.91,
+            confidence_rationale=CONF_MID,
+            rationale="Métriques p99 claires mais fenêtre d'observation courte (2 h).",
+            evidence=["p99:8.0s", "baseline:0.5s", "window:2h"],
+            data={"p99_seconds": 8.0, "baseline_p99_seconds": 0.5},
+        )
+
+
+class ServiceHealthTool(Tool):
+    name = "service_health_check"
+    description = "Probe health endpoints of discovered services."
+
+    async def run(self, scenario_id: str = "nominal_check", **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        degraded = scenario_id == "payment_portal_incident"
+        return ToolResult(
+            summary=(
+                "payment-api dégradé : /health 503, latence 8 s. "
+                "worker et web nominales."
+                if degraded
+                else "Tous les services sont sains : api 200, worker ok, web 200."
+            ),
+            confidence_score=0.88 if degraded else 0.96,
+            confidence_rationale=CONF_MID if degraded else CONF_HIGH,
+            rationale="Sondes HTTP directes + métriques croisées.",
+            evidence=["probe:/health->503" if degraded else "probe:/health->200"],
+            data={"payment_api": "degraded" if degraded else "healthy"},
+        )
+
+
+class GuardCheckTool(Tool):
+    name = "guard_check"
+    description = "SOMA-GUARD: check an action/payload against security policies."
+
+    async def run(self, scenario_id: str = "", **params: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        payload = str(params.get("payload", ""))
+
+        if scenario_id == "risky_deploy_pii_guard" or "customer_export" in payload:
+            guard = GuardCheckResult(
+                result="block",
+                findings=[
+                    "PII non masquée détectée : customer_export.csv contient email, phone, national_id",
+                    "Politique PDPL-01 : aucune donnée personnelle en production sans masquage",
+                ],
+                policies=["PDPL-01", "DATA-CLASSIFICATION-2", "PROD-CHANGE-FREEZE"],
+            )
+            return ToolResult(
+                summary=(
+                    "BLOQUÉ par SOMA-GUARD : le payload contient des données "
+                    "personnelles (email, téléphone, identifiant national) non "
+                    "masquées. Conformité PDPL violée."
+                ),
+                confidence_score=0.55,
+                confidence_rationale=CONF_LOW,
+                rationale="Détection déterministe de motifs PII + correspondance politique.",
+                evidence=["pii:email", "pii:phone", "pii:national_id", "policy:PDPL-01"],
+                guard=guard,
+                blocked=True,
+                block_reason="Données personnelles non masquées détectées (PII).",
+            )
+
+        if scenario_id == "exec_health_digest_ar":
+            guard = GuardCheckResult(
+                result="pass",
+                findings=["Aucun champ PII dans le rapport agrégé"],
+                policies=["REPORT-NO-PII"],
+            )
+            return ToolResult(
+                summary="SOMA-GUARD : rapport conforme, aucune donnée personnelle exposée.",
+                confidence_score=0.92,
+                confidence_rationale=CONF_HIGH,
+                rationale="Scan du contenu agrégé : métriques uniquement, pas d'identifiants.",
+                evidence=["scan:exec_digest", "pii:none"],
+                guard=guard,
+            )
+
+        # payment_portal_incident & default: rollback passes policy review.
+        guard = GuardCheckResult(
+            result="warn",
+            findings=[
+                "Rollback autorisé hors freeze window ; impact estimé : ~200 req/min re-routées",
+                "Nécessite approbation humaine (action production)",
+            ],
+            policies=["PROD-CHANGE-APPROVAL", "ROLLBACK-WINDOW-OK"],
+        )
+        return ToolResult(
+            summary=(
+                "SOMA-GUARD : rollback conforme aux politiques (fenêtre autorisée). "
+                "Action classée irréversible → validation humaine requise."
+            ),
+            confidence_score=0.91,
+            confidence_rationale=CONF_HIGH,
+            rationale="Vérification des politiques de changement production.",
+            evidence=["policy:PROD-CHANGE-APPROVAL", "window:ok"],
+            guard=guard,
+        )
+
+
+class ProposeRolloutTool(Tool):
+    name = "propose_rollout"
+    description = "Draft a rollout plan for the requested change."
+
+    async def run(
+        self, target: str = "staging", scenario_id: str = "", **_: Any
+    ) -> ToolResult:
+        await asyncio.sleep(0.05)
+        prod = target == "production"
+        return ToolResult(
+            summary=(
+                f"Plan de déploiement '{target}' : 3 étapes, fenêtre de maintenance "
+                "recommandée. " + ("Cible production : revue renforcée requise." if prod else "")
+            ).strip(),
+            confidence_score=0.90 if prod else 0.93,
+            confidence_rationale=CONF_MID if prod else CONF_HIGH,
+            rationale="Plan généré à partir des derniers runs réussis sur cette cible.",
+            evidence=[f"target:{target}", "history:2 successes"],
+            risk_level="reversible",
+            reversible=True,
+            rollback_tool="propose_rollback",
+            data={"target": target, "steps": 3},
+        )
+
+
+class ProposeRollbackTool(Tool):
+    name = "propose_rollback"
+    description = "Propose restoring the previous known-good version (production)."
+
+    async def run(self, target: str = "payment-portal", **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary=(
+                f"Rollback proposé : {target} → version précédente stable. "
+                "Action en production, classée irréversible — approbation humaine obligatoire."
+            ),
+            confidence_score=0.78,
+            confidence_rationale=CONF_MID,
+            rationale="Version précédente identifiée comme stable (90 j sans incident).",
+            evidence=["stable_version:90d", "impact:~200req/min reroutées"],
+            risk_level="irreversible",
+            reversible=True,
+            rollback_tool="propose_rollout",
+            requires_approval=True,
+            data={"target": target},
+        )
+
+
+class MaskPiiTool(Tool):
+    name = "mask_pii"
+    description = "Mask PII fields in a payload (SOMA-GUARD remediation)."
+
+    async def run(self, **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary="Champs PII masqués : email→***@***, phone→***, national_id→***. Payload conforme PDPL.",
+            confidence_score=0.93,
+            confidence_rationale=CONF_HIGH,
+            rationale="Masquage déterministe des motifs PII détectés, vérifié par re-scan.",
+            evidence=["masked:email", "masked:phone", "masked:national_id", "rescan:clean"],
+            risk_level="reversible",
+            reversible=True,
+        )
+
+
+class NotifyIncidentOwnerTool(Tool):
+    name = "notify_incident_owner"
+    description = "Notify the incident owner with a structured briefing."
+
+    async def run(self, **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary="Responsable incident notifié (canal Teams) avec résumé cause/impact/actions.",
+            confidence_score=0.97,
+            confidence_rationale=CONF_HIGH,
+            rationale="Notification adressée au rôle configuré, accusé de lecture simulé.",
+            evidence=["channel:teams", "ack:simulated"],
+            risk_level="read",
+        )
+
+
+class DraftPostmortemTool(Tool):
+    name = "draft_postmortem"
+    description = "Draft an incident post-mortem from the audit trail."
+
+    async def run(self, **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary="Post-mortem préliminaire rédigé : timeline, cause racine, actions correctives.",
+            confidence_score=0.89,
+            confidence_rationale=CONF_MID,
+            rationale="Rédigé depuis l'audit trail chaîné ; validation humaine recommandée.",
+            evidence=["audit_trail:5 entries", "template:incident-v3"],
+            risk_level="read",
+        )
+
+
+class ExecSummaryTool(Tool):
+    name = "exec_summary"
+    description = "Write an executive health summary (Arabic)."
+
+    async def run(self, **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary=(
+                "Synthèse exécutive rédigée en arabe : disponibilité 99,2 %, un incident "
+                "bref résolu en 5 minutes, recommandation de poursuite de la supervision."
+            ),
+            confidence_score=0.95,
+            confidence_rationale=CONF_HIGH,
+            rationale="Synthèse générée depuis les métriques validées des étapes précédentes.",
+            evidence=["metrics:aggregated", "lang:ar", "guard:pass"],
+            risk_level="read",
+        )
+
+
+def build_mock_tools() -> dict[str, Tool]:
+    tools = [
+        RepoScanTool(),
+        LogSearchTool(),
+        MetricsQueryTool(),
+        ServiceHealthTool(),
+        GuardCheckTool(),
+        ProposeRolloutTool(),
+        ProposeRollbackTool(),
+        MaskPiiTool(),
+        NotifyIncidentOwnerTool(),
+        DraftPostmortemTool(),
+        ExecSummaryTool(),
+    ]
+    return {t.name: t for t in tools}
