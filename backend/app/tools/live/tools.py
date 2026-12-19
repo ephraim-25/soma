@@ -49,6 +49,16 @@ class LiveProposeRollbackTool(_LiveStub):
     description = "Trigger a rollback to the previous stable version."
 
 
+class LiveExecuteRollbackTool(_LiveStub):
+    name = "execute_rollback"
+    description = "Execute the approved rollback via the deployment pipeline."
+
+
+class LiveExecuteRolloutTool(_LiveStub):
+    name = "execute_rollout"
+    description = "Execute the approved rollout via the deployment pipeline."
+
+
 class LiveMaskPiiTool(_LiveStub):
     name = "mask_pii"
     description = "Mask PII fields before any payload leaves the platform."
@@ -69,6 +79,23 @@ class LiveExecSummaryTool(_LiveStub):
     description = "Generate an executive health summary (Arabic)."
 
 
+_LIVE_META = {
+    "repo_scan": ("SOMA-OPS", "read"),
+    "log_search": ("SOMA-OPS", "read"),
+    "metrics_query": ("SOMA-OPS", "read"),
+    "service_health_check": ("SOMA-SERVICE", "read"),
+    "guard_check": ("SOMA-GUARD", "read"),
+    "propose_rollout": ("SOMA-SERVICE", "reversible"),
+    "propose_rollback": ("SOMA-SERVICE", "irreversible"),
+    "execute_rollback": ("SOMA-SERVICE", "irreversible"),
+    "execute_rollout": ("SOMA-SERVICE", "reversible"),
+    "mask_pii": ("SOMA-GUARD", "reversible"),
+    "notify_incident_owner": ("SOMA-SERVICE", "reversible"),
+    "draft_postmortem": ("SOMA", "read"),
+    "exec_summary": ("SOMA", "read"),
+}
+
+
 def build_live_tools() -> dict[str, Tool]:
     tools = [
         LiveRepoScanTool(),
@@ -78,9 +105,14 @@ def build_live_tools() -> dict[str, Tool]:
         LiveGuardCheckTool(),
         LiveProposeRolloutTool(),
         LiveProposeRollbackTool(),
+        LiveExecuteRollbackTool(),
+        LiveExecuteRolloutTool(),
         LiveMaskPiiTool(),
         LiveNotifyIncidentOwnerTool(),
         LiveDraftPostmortemTool(),
         LiveExecSummaryTool(),
     ]
+    for t in tools:
+        if t.name in _LIVE_META:
+            t.agent, t.risk_level = _LIVE_META[t.name]
     return {t.name: t for t in tools}

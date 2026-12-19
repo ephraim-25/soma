@@ -69,8 +69,19 @@ class RunSession:
     modified_plan: PlanOverrides | None = None
     # Parameter overrides supplied with /approve, merged into the approved action.
     action_params: dict[str, Any] | None = None
+    # Lot 02: planner clarification/cannot_do payload (emitted instead of a plan).
+    clarification: dict[str, Any] | None = None
+    # Conversation support.
+    history: list[dict[str, str]] = field(default_factory=list)
+    parent_run_id: str | None = None
+    # Real LLM usage accumulated by the planner (drives ai_cost_usd).
+    llm_model: str = ""
+    llm_input_tokens: int = 0
+    llm_output_tokens: int = 0
     audit: list[AuditEntryOut] = field(default_factory=list)
     rejected: bool = False
+    # Set by _resolve_pending when the run must abort (rejected, no Plan B).
+    abort_run: bool = False
 
     def done_count(self) -> int:
         return sum(1 for s in self.steps if s.status == "done")

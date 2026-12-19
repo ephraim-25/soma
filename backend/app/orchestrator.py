@@ -12,14 +12,18 @@ Confidence governance (F04):
   >= 0.80                       -> automatic
 """
 
+from collections.abc import AsyncIterator
 from typing import Literal, cast
 
 from .audit import append_audit
 from .config import get_settings
+from .llm.base import cost_usd
 from .roi import current_roi
 from .scenarios import ScenarioDef, StepDef, apply_overrides, get_scenario
 from .schemas import (
     AgentName,
+    ClarificationEvent,
+    ClarificationPayload,
     FinalAnswerEvent,
     FinalAnswerPayload,
     HitlKind,
@@ -74,8 +78,15 @@ def _scenario(session: RunSession) -> ScenarioDef:
     return get_scenario(session.scenario_id)
 
 
+def _llm_cost(session: RunSession) -> float:
+    """Real planner cost from measured token usage (lot 02)."""
+    if not session.llm_model:
+        return 0.0
+    return cost_usd(session.llm_model, session.llm_input_tokens, session.llm_output_tokens)
+
+
 def _roi(session: RunSession) -> RoiMetrics:
-    return current_roi(session.done_count(), _scenario(session))
+    return current_roi(session.done_count(), _scenario(session), _llm_cost(session))
 
 
 def _plan_event(session: RunSession, replan: bool = False) -> PlanEvent:
@@ -227,17 +238,19 @@ def _audit_human(session: RunSession, pending: PendingApproval, decision: str, c
     )
 
 
-def _insert_fallback(session: RunSession, events: list[SomaEvent]) -> bool:
-    """Insert the scenario's Plan B steps at the cursor and emit a replan plan."""
+def _insert_fallback(session: RunSession) -> PlanEvent | None:
+    """Insert the scenario's Plan B steps at the cursor.
+
+    Returns the replan `plan` event to emit, or None when no Plan B exists.
+    """
     scenario = _scenario(session)
     existing = {s.step_id for s in session.steps}
     new_defs = [d for d in scenario.fallback_steps if d.step_id not in existing]
     if not new_defs:
-        return False
+        return None
     session.steps[session.cursor : session.cursor] = [StepRuntime(d) for d in new_defs]
     session.plan_version += 1
-    events.append(_plan_event(session, replan=True))
-    return True
+    return _plan_event(session, replan=True)
 
 
 def _apply_modified_plan(session: RunSession) -> None:
@@ -254,10 +267,11 @@ def _apply_modified_plan(session: RunSession) -> None:
     session.modified_plan = None
 
 
-async def _resolve_pending(session: RunSession, events: list[SomaEvent]) -> bool:
+async def _resolve_pending(session: RunSession) -> AsyncIterator[SomaEvent]:
     """Apply the human decision stored by /approve.
 
-    Returns True when the run must abort (rejected with no Plan B available).
+    Async generator: yields events as they are produced so the SSE stream
+    stays progressive. Sets `session.abort_run` when the run must stop.
     """
     pending = session.pending
     assert pending is not None
@@ -275,19 +289,19 @@ async def _resolve_pending(session: RunSession, events: list[SomaEvent]) -> bool
             session.pending = None
             session.decision = None
             session.decision_comment = None
-            return True
+            session.abort_run = True
+            return
         _audit_human(session, pending, "approved", comment)
         rt.status = "blocked"  # stays blocked in the plan history
         session.cursor += 1
-        replanned = _insert_fallback(session, events)
-        if not replanned:
-            # No Plan B: continue with whatever remains.
-            pass
+        replan = _insert_fallback(session)
+        if replan is not None:
+            yield replan
         session.pending = None
         session.decision = None
         session.decision_comment = None
         _apply_modified_plan(session)
-        return False
+        return
 
     if pending.kind == "action":
         if approved:
@@ -307,20 +321,16 @@ async def _resolve_pending(session: RunSession, events: list[SomaEvent]) -> bool
                     "scenario_id": session.scenario_id,
                     "prompt": session.prompt,
                 }
-                events.append(
-                    _tool_call_event(
-                        session, rt, exec_tool.description,
-                        exec_tool.params_summary(params), tool_name=exec_name,
-                    )
+                yield _tool_call_event(
+                    session, rt, exec_tool.description,
+                    exec_tool.params_summary(params), tool_name=exec_name,
                 )
                 try:
                     exec_result = await exec_tool.run(**params)
                 except Exception as exc:  # noqa: BLE001 — never break the stream
                     exec_result = _failed_result(exec_name, exc)
                 _audit_result(session, rt, exec_result, tool_name=exec_name)
-                events.append(
-                    _tool_result_event(session, rt, exec_result, tool_name=exec_name)
-                )
+                yield _tool_result_event(session, rt, exec_result, tool_name=exec_name)
                 rt.status = (
                     "failed" if exec_result.failed
                     else "blocked" if exec_result.blocked
@@ -329,49 +339,44 @@ async def _resolve_pending(session: RunSession, events: list[SomaEvent]) -> bool
             else:
                 # Honest fallback: approved, but no executor is configured —
                 # nothing was executed, and we say so.
-                events.append(
-                    _tool_result_event(
-                        session,
-                        rt,
-                        _pending_as_result(pending),
-                        override_summary=(
-                            f"Action approuvée par un humain ({comment or 'sans commentaire'}). "
-                            f"Aucun outil d'exécution configuré pour « {pending.tool} » — "
-                            "proposition conservée, rien n'a été exécuté."
-                        ),
-                        force_confidence=1.0,
-                    )
+                yield _tool_result_event(
+                    session,
+                    rt,
+                    _pending_as_result(pending),
+                    override_summary=(
+                        f"Action approuvée par un humain ({comment or 'sans commentaire'}). "
+                        f"Aucun outil d'exécution configuré pour « {pending.tool} » — "
+                        "proposition conservée, rien n'a été exécuté."
+                    ),
+                    force_confidence=1.0,
                 )
                 rt.status = "done"
             session.action_params = None
         else:
             _audit_human(session, pending, "rejected", comment)
-            events.append(
-                _tool_result_event(
-                    session,
-                    rt,
-                    _pending_as_result(pending),
-                    override_summary="Action rejetée par un opérateur humain. Exécution annulée.",
-                    force_confidence=1.0,
-                    rejected=True,
-                )
+            yield _tool_result_event(
+                session,
+                rt,
+                _pending_as_result(pending),
+                override_summary="Action rejetée par un opérateur humain. Exécution annulée.",
+                force_confidence=1.0,
+                rejected=True,
             )
             rt.status = "rejected"
         session.cursor += 1
         if not approved:
             # Rejected action -> propose Plan B when the scenario provides one.
-            if not _insert_fallback(session, events) and session.cursor >= len(session.steps):
+            replan = _insert_fallback(session)
+            if replan is not None:
+                yield replan
+            elif session.cursor >= len(session.steps):
                 session.rejected = True
-                session.pending = None
-                session.decision = None
-                session.decision_comment = None
-                _apply_modified_plan(session)
-                return True
+                session.abort_run = True
         session.pending = None
         session.decision = None
         session.decision_comment = None
         _apply_modified_plan(session)
-        return False
+        return
 
     # pending.kind == "confirm": mid-confidence result needs validation.
     if approved:
@@ -382,13 +387,16 @@ async def _resolve_pending(session: RunSession, events: list[SomaEvent]) -> bool
         _audit_human(session, pending, "rejected", comment)
         rt.status = "rejected"
         session.cursor += 1
-        if not _insert_fallback(session, events):
+        replan = _insert_fallback(session)
+        if replan is not None:
+            yield replan
+        else:
             session.rejected = True
+            session.abort_run = True
     session.pending = None
     session.decision = None
     session.decision_comment = None
     _apply_modified_plan(session)
-    return session.rejected
 
 
 def _pending_as_result(pending: PendingApproval) -> ToolResult:
@@ -434,13 +442,37 @@ def _classify(result: ToolResult) -> tuple[str, HitlKind | None, str | None]:
     return ("auto", None, None)
 
 
-async def advance(session: RunSession) -> list[SomaEvent]:
-    """Produce the next batch of SSE events for `session`."""
-    events: list[SomaEvent] = []
-    scenario = _scenario(session)
+async def advance(session: RunSession) -> AsyncIterator[SomaEvent]:
+    """Yield the next SSE events for `session`, one at a time.
 
+    Async generator so `POST /run` / `POST /approve` can stream each event as
+    soon as it is produced instead of buffering a whole batch (lot 02).
+    """
     if session.status == SessionStatus.DONE:
-        return events
+        return
+
+    # Planner clarification / cannot_do: emit the question and stop (lot 02).
+    if session.clarification is not None:
+        if not session.plan_sent:
+            append_audit(
+                session,
+                agent="SOMA",
+                tool="planner",
+                rationale=session.clarification.get("question", "")[:200],
+                confidence_score=1.0,
+                confidence_rationale="Planificateur LLM — demande de précision.",
+            )
+            yield ClarificationEvent(
+                run_id=session.run_id,
+                payload=ClarificationPayload(
+                    question=session.clarification["question"],
+                    reason=session.clarification.get("reason", "incomplete"),
+                    missing=list(session.clarification.get("missing", [])),
+                ),
+            )
+            session.plan_sent = True
+        session.status = SessionStatus.DONE
+        return
 
     if not session.plan_sent:
         # Audit entry 0 (prev_hash=GENESIS): the plan itself, authored by SOMA.
@@ -455,16 +487,18 @@ async def advance(session: RunSession) -> list[SomaEvent]:
             confidence_score=1.0,
             confidence_rationale="Plan déterministe issu du scénario sélectionné.",
         )
-        events.append(_plan_event(session))
+        yield _plan_event(session)
         session.plan_sent = True
 
     # Resume path: a previous call paused on HITL and /approve stored a decision.
     if session.pending is not None and session.decision is not None:
-        abort = await _resolve_pending(session, events)
-        if abort:
+        async for event in _resolve_pending(session):
+            yield event
+        if session.abort_run:
+            session.abort_run = False
             session.status = SessionStatus.DONE
-            events.append(_final_event(session))
-            return events
+            yield _final_event(session)
+            return
 
     while session.cursor < len(session.steps):
         rt = session.steps[session.cursor]
@@ -484,18 +518,16 @@ async def advance(session: RunSession) -> list[SomaEvent]:
             tool = get_tool(rt.defn.tool)
         except KeyError as exc:
             # Unknown tool: emit a readable failure, audit it, keep streaming.
-            events.append(
-                _tool_call_event(session, rt, "Outil inconnu du registre.", {})
-            )
+            yield _tool_call_event(session, rt, "Outil inconnu du registre.", {})
             result = _failed_result(rt.defn.tool, exc)
             _audit_result(session, rt, result)
-            events.append(_tool_result_event(session, rt, result))
+            yield _tool_result_event(session, rt, result)
             rt.status = "failed"
             session.cursor += 1
             continue
 
-        events.append(
-            _tool_call_event(session, rt, tool.description, tool.params_summary(params))
+        yield _tool_call_event(
+            session, rt, tool.description, tool.params_summary(params)
         )
 
         try:
@@ -504,7 +536,7 @@ async def advance(session: RunSession) -> list[SomaEvent]:
             result = _failed_result(rt.defn.tool, exc)
 
         _audit_result(session, rt, result)
-        events.append(_tool_result_event(session, rt, result))
+        yield _tool_result_event(session, rt, result)
 
         if result.failed:
             rt.status = "failed"
@@ -530,15 +562,14 @@ async def advance(session: RunSession) -> list[SomaEvent]:
                 guard=result.guard.model_dump() if result.guard else None,
             )
             session.status = SessionStatus.AWAITING_APPROVAL
-            events.append(_hitl_event(session, rt, result, kind=payload_kind, reason=reason or ""))
-            return events
+            yield _hitl_event(session, rt, result, kind=payload_kind, reason=reason or "")
+            return
 
         rt.status = "done"
         session.cursor += 1
 
     session.status = SessionStatus.DONE
-    events.append(_final_event(session))
-    return events
+    yield _final_event(session)
 
 
 # Final-answer strings derived from the REAL step statuses (lot 01) — the

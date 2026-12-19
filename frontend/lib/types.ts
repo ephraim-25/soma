@@ -130,6 +130,15 @@ export interface HitlRequiredEvent extends EventBase<
   }
 > {}
 
+export interface ClarificationEvent extends EventBase<
+  "clarification",
+  {
+    question: string;
+    reason?: "incomplete" | "cannot_do" | "invalid_plan";
+    missing?: string[];
+  }
+> {}
+
 export interface FinalAnswerEvent extends EventBase<
   "final_answer",
   {
@@ -145,6 +154,7 @@ export type SomaEvent =
   | ToolCallEvent
   | ToolResultEvent
   | HitlRequiredEvent
+  | ClarificationEvent
   | FinalAnswerEvent;
 
 export interface PlanOverrides {
@@ -161,12 +171,19 @@ export interface ScenarioStep {
   depends_on: string[];
 }
 
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface RunRequestBody {
   prompt: string;
   language?: "fr" | "en" | "ar";
   scenario?: "nominal" | "risky" | null;
   scenario_id?: string | null;
   plan_overrides?: PlanOverrides | null;
+  history?: ChatMessage[];
+  parent_run_id?: string | null;
 }
 
 export interface ApproveRequest {

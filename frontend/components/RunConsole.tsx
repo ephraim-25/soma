@@ -5,6 +5,8 @@ import { ApiError, approveRun, checkHealth, listScenarios, startRun } from "@/li
 import { I18nProvider, SCENARIO_I18N, useI18n, type Lang } from "@/lib/i18n";
 import type {
   AgentName,
+  ChatMessage,
+  ClarificationEvent,
   HitlRequiredEvent,
   PlanEvent,
   PlanOverrides,
@@ -17,11 +19,13 @@ import type {
   ToolResultEvent,
 } from "@/lib/types";
 import {
+  ClarifyBlock,
   FinalBlock,
   HitlCard,
   PlanBlock,
   RoiStrip,
   ToolBlock,
+  type ClarifyItem,
   type FinalItem,
   type HitlItem,
   type HitlStatus,
@@ -35,7 +39,7 @@ type PlanItem = {
   version: number;
   replan: boolean;
 };
-type ConsoleItem = PlanItem | ToolItem | HitlItem | FinalItem;
+type ConsoleItem = PlanItem | ToolItem | HitlItem | ClarifyItem | FinalItem;
 
 type RunStatus = "idle" | "running" | "awaiting" | "done";
 type ServerStatus = "checking" | "ready" | "down";
@@ -60,7 +64,7 @@ export default function RunConsole() {
 function Shell() {
   const { t, lang, setLang, theme, setTheme, dir } = useI18n();
   const [prompt, setPrompt] = useState("");
-  const [scenarioId, setScenarioId] = useState<string>("nominal_check");
+  const [scenarioId, setScenarioId] = useState<string>("__free__");
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
   const [items, setItems] = useState<ConsoleItem[]>([]);
   const [status, setStatus] = useState<RunStatus>("idle");
@@ -76,6 +80,9 @@ function Shell() {
 
   const idRef = useRef(0);
   const nextId = () => ++idRef.current;
+  // Conversation support (lot 02): turns sent to the planner + parent mission.
+  const historyRef = useRef<ChatMessage[]>([]);
+  const lastRunIdRef = useRef<string | null>(null);
   const busy = status === "running" || status === "awaiting";
 
   /* Silent wake-up ping on mount (free-tier backend cold start). */
@@ -155,7 +162,26 @@ function Shell() {
   /* Fold a contract event into the console items. */
   const handleEvent = useCallback((event: SomaEvent) => {
     if (event.type === "hitl_required") setStatus("awaiting");
-    if (event.type === "final_answer") setStatus("done");
+    if (event.type === "final_answer") {
+      setStatus("done");
+      lastRunIdRef.current = event.run_id;
+      const ans = (event.payload as { answer?: string }).answer;
+      if (ans) {
+        historyRef.current = [
+          ...historyRef.current,
+          { role: "assistant" as const, content: ans },
+        ].slice(-50);
+      }
+    }
+    if (event.type === "clarification") {
+      setStatus("idle");
+      const e = event as ClarificationEvent;
+      lastRunIdRef.current = event.run_id;
+      historyRef.current = [
+        ...historyRef.current,
+        { role: "assistant" as const, content: e.payload.question },
+      ].slice(-50);
+    }
     const roi = (event.payload as { roi_metrics?: RoiMetrics | null }).roi_metrics;
     if (roi) setLiveRoi(roi);
 
@@ -224,13 +250,32 @@ function Shell() {
             ...prev,
             { kind: "final", id: nextId(), runId: event.run_id, payload: event.payload },
           ];
+        case "clarification": {
+          const e = event as ClarificationEvent;
+          return [
+            ...prev,
+            {
+              kind: "clarify",
+              id: nextId(),
+              question: e.payload.question,
+              reason: e.payload.reason,
+              missing: e.payload.missing,
+            },
+          ];
+        }
         default:
           return prev;
       }
     });
   }, []);
 
-  const launch = async (text: string, scenario: string, overrides: ReturnType<typeof buildOverrides>) => {
+  const launch = async (
+    text: string,
+    scenario: string,
+    overrides: ReturnType<typeof buildOverrides>,
+    history: ChatMessage[],
+    parentRunId: string | null,
+  ) => {
     setError(null);
     setItems([]);
     setLiveRoi(null);
@@ -238,7 +283,15 @@ function Shell() {
     setStatus("running");
     try {
       await startRun(
-        { prompt: text, scenario_id: scenario, language: lang, plan_overrides: overrides },
+        {
+          prompt: text,
+          // "__free__" = no scripted scenario -> LLM planner builds the plan.
+          scenario_id: scenario === "__free__" ? null : scenario,
+          language: lang,
+          plan_overrides: overrides,
+          history,
+          parent_run_id: parentRunId,
+        },
         handleEvent,
       );
       setStatus((s) => (s === "running" ? "idle" : s));
@@ -251,13 +304,21 @@ function Shell() {
   const run = () => {
     const text = prompt.trim();
     if (!text || busy) return;
+    const history = [...historyRef.current, { role: "user" as const, content: text }].slice(-50);
+    historyRef.current = history;
     setLastRun({ prompt: text, scenarioId });
-    void launch(text, scenarioId, buildOverrides());
+    void launch(text, scenarioId, buildOverrides(), history, lastRunIdRef.current);
   };
 
   const replay = () => {
     if (!lastRun || busy) return;
-    void launch(lastRun.prompt, lastRun.scenarioId, buildOverrides());
+    void launch(
+      lastRun.prompt,
+      lastRun.scenarioId,
+      buildOverrides(),
+      historyRef.current,
+      lastRunIdRef.current,
+    );
   };
 
   const decide = async (
@@ -428,6 +489,7 @@ function Shell() {
               disabled={busy}
               title={scenarioDesc(scenarios.find((s) => s.id === scenarioId) ?? ({} as ScenarioInfo))}
             >
+              <option value="__free__">{t("freeMission")}</option>
               {scenarios.length === 0 && <option value="nominal_check">nominal_check</option>}
               {scenarios.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -557,6 +619,8 @@ function Shell() {
                       }
                     />
                   );
+                case "clarify":
+                  return <ClarifyBlock key={item.id} item={item} />;
                 case "final":
                   return <FinalBlock key={item.id} item={item} />;
               }

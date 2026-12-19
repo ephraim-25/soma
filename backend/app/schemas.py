@@ -146,6 +146,15 @@ class HitlRequiredPayload(BaseModel):
     saved_state: dict[str, Any] = Field(default_factory=dict)
 
 
+class ClarificationPayload(BaseModel):
+    """Planner needs more input, refuses the request, or produced an
+    invalid plan — the run stops here with a readable question (lot 02)."""
+
+    question: str
+    reason: Literal["incomplete", "cannot_do", "invalid_plan"] = "incomplete"
+    missing: list[str] = Field(default_factory=list)
+
+
 class FinalAnswerPayload(BaseModel):
     answer: str
     sources: list[str] = Field(default_factory=list)
@@ -182,6 +191,12 @@ class HitlRequiredEvent(BaseModel):
     payload: HitlRequiredPayload
 
 
+class ClarificationEvent(BaseModel):
+    type: Literal["clarification"] = "clarification"
+    run_id: str = Field(default_factory=_run_id)
+    payload: ClarificationPayload
+
+
 class FinalAnswerEvent(BaseModel):
     type: Literal["final_answer"] = "final_answer"
     run_id: str = Field(default_factory=_run_id)
@@ -189,7 +204,12 @@ class FinalAnswerEvent(BaseModel):
 
 
 SomaEvent = Annotated[
-    PlanEvent | ToolCallEvent | ToolResultEvent | HitlRequiredEvent | FinalAnswerEvent,
+    PlanEvent
+    | ToolCallEvent
+    | ToolResultEvent
+    | HitlRequiredEvent
+    | ClarificationEvent
+    | FinalAnswerEvent,
     Field(discriminator="type"),
 ]
 
@@ -206,16 +226,27 @@ class PlanOverrides(BaseModel):
     order: list[str] | None = None
 
 
+class ChatMessage(BaseModel):
+    """One turn of conversation history sent by the client (lot 02)."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=8000)
+
+
 class RunRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     # UI language for the final answer (F07). Defaults to French.
     language: Literal["fr", "en", "ar"] = "fr"
     # Legacy scenario selector (kept for backward compatibility).
     scenario: Literal["nominal", "risky"] | None = None
-    # Canonical scenario id — see GET /scenarios.
+    # Canonical scenario id — see GET /scenarios. When omitted, the LLM
+    # planner builds a custom plan from the free prompt (lot 02).
     scenario_id: str | None = None
     # Optional plan edits applied before execution starts.
     plan_overrides: PlanOverrides | None = None
+    # Conversation support: previous turns + optional parent mission.
+    history: list[ChatMessage] = Field(default_factory=list, max_length=50)
+    parent_run_id: str | None = None
 
 
 class ApproveRequest(BaseModel):

@@ -42,10 +42,16 @@ class ToolResult:
 
 
 class Tool(ABC):
-    """Abstract tool. Subclasses set `name`/`description` and implement `run`."""
+    """Abstract tool. Subclasses set `name`/`description` and implement `run`.
+
+    `agent` and `risk_level` are server-side declarations — the LLM planner
+    can pick a tool but can never choose its agent or risk level (lot 02).
+    """
 
     name: str = ""
     description: str = ""
+    agent: str = "SOMA-OPS"
+    risk_level: str = "read"  # "read" | "reversible" | "irreversible"
 
     @abstractmethod
     async def run(self, **params: Any) -> ToolResult:

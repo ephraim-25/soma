@@ -26,6 +26,13 @@ class Settings(BaseSettings):
         "http://192.168.1.157:3000,http://192.168.1.157"
     )
 
+    # LLM layer (lot 02): "mock" keeps the demo fully offline and deterministic;
+    # "anthropic" calls Claude with LLM_API_KEY (never committed — env only).
+    llm_provider: Literal["mock", "anthropic"] = "mock"
+    llm_api_key: str | None = None
+    llm_model: str = "claude-sonnet-4-5"
+    llm_max_tokens: int = 1024
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -201,7 +201,11 @@ def test_tool_exception_marks_step_failed_and_continues(monkeypatch):
         ],
     )
     store.create(session)
-    events = asyncio.run(advance(session))
+
+    async def collect():
+        return [e async for e in advance(session)]
+
+    events = asyncio.run(collect())
     types = [e.type for e in events]
     assert "final_answer" in types  # stream not cut
     result = next(e for e in events if e.type == "tool_result")

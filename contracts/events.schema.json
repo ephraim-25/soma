@@ -8,6 +8,7 @@
     { "$ref": "#/$defs/tool_call" },
     { "$ref": "#/$defs/tool_result" },
     { "$ref": "#/$defs/hitl_required" },
+    { "$ref": "#/$defs/clarification" },
     { "$ref": "#/$defs/final_answer" }
   ],
   "$defs": {
@@ -197,6 +198,25 @@
             "guard_check": { "anyOf": [{ "$ref": "#/$defs/guardCheck" }, { "type": "null" }] },
             "roi_metrics": { "anyOf": [{ "$ref": "#/$defs/roiMetrics" }, { "type": "null" }] },
             "saved_state": { "type": "object" }
+          }
+        }
+      }
+    },
+    "clarification": {
+      "type": "object",
+      "required": ["type", "run_id", "payload"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "clarification" },
+        "run_id": { "type": "string" },
+        "payload": {
+          "type": "object",
+          "required": ["question", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "question": { "type": "string" },
+            "reason": { "type": "string", "enum": ["incomplete", "cannot_do", "invalid_plan"] },
+            "missing": { "type": "array", "items": { "type": "string" } }
           }
         }
       }

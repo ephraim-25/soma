@@ -2,3 +2,7 @@ fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 pydantic>=2.7,<3.0
 pydantic-settings>=2.3,<3.0
+# LLM provider (lot 02) — imported lazily, only needed when LLM_PROVIDER=anthropic
+anthropic>=0.40,<1.0
+pytest>=8.0,<9.0
+httpx>=0.27,<1.0

@@ -15,13 +15,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from .config import get_settings
+from .llm.base import Usage
 from .orchestrator import advance
+from .planner import PlanOutcome, PlanRejected, plan_request
 from .scenarios import (
+    SCENARIOS,
+    ScenarioDef,
+    StepDef,
     apply_overrides,
     resolve_scenario_id,
     scenario_public,
     validate_overrides,
-    SCENARIOS,
 )
 from .schemas import ApproveRequest, RunRequest, SomaEvent
 from .session import RunSession, SessionStatus, StepRuntime, store
@@ -53,13 +57,12 @@ def _sse_frame(event: SomaEvent) -> str:
 
 
 async def _event_stream(session: RunSession) -> AsyncIterator[str]:
-    """Stream one batch of events produced by the orchestrator.
+    """Stream events one at a time as the orchestrator produces them.
 
-    `advance()` returns every event up to the next HITL pause or the final
-    answer, so a single call is enough per HTTP response.
+    `advance()` is an async generator: each SSE frame is flushed as soon as
+    the corresponding event exists (progressive streaming, lot 02).
     """
-    events = await advance(session)
-    for event in events:
+    async for event in advance(session):
         yield _sse_frame(event)
 
 
@@ -78,19 +81,89 @@ def scenarios() -> dict:
     }
 
 
+def _dynamic_scenario(outcome: PlanOutcome, prompt: str) -> ScenarioDef:
+    """Wrap an LLM-built plan into a ScenarioDef so the orchestrator is
+    scenario-agnostic (lot 02). Agent/risk come from tool metadata only."""
+    steps = [
+        StepDef(
+            step_id=f"s{i + 1}",
+            agent=p.agent,
+            tool=p.tool,
+            title=p.title,
+            risk_level=p.risk_level,
+            params=dict(p.params),
+        )
+        for i, p in enumerate(outcome.steps)
+    ]
+    return ScenarioDef(
+        id=f"free_{uuid.uuid4().hex[:10]}",
+        title=f"Mission libre : {prompt[:70]}",
+        description="Plan généré par le planificateur LLM à partir de la demande.",
+        steps=steps,
+        sources=[s.tool for s in steps],
+    )
+
+
 @app.post("/run")
 async def run(body: RunRequest) -> StreamingResponse:
-    """Start a supervised run and stream plan/tool/hitl/final events over SSE."""
-    try:
-        scenario_id = resolve_scenario_id(body.scenario_id, body.scenario)
-    except KeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    """Start a supervised run and stream plan/tool/hitl/final events over SSE.
 
-    scenario = SCENARIOS[scenario_id]
-    override_errors = validate_overrides(scenario.steps, body.plan_overrides)
-    if override_errors:
-        raise HTTPException(status_code=400, detail="; ".join(override_errors))
-    step_defs = apply_overrides(scenario.steps, body.plan_overrides)
+    With `scenario_id` (or legacy `scenario`) a scripted scenario runs.
+    Without it, the LLM planner builds a custom plan from the free prompt —
+    or answers with a `clarification` event when it cannot proceed (lot 02).
+    """
+    history = [m.model_dump() for m in body.history]
+    parent_prompt: str | None = None
+    if body.parent_run_id:
+        parent = store.get(body.parent_run_id)
+        if parent is not None:
+            parent_prompt = parent.prompt
+
+    scenario_id: str
+    step_defs: list[StepDef] | None = None
+    clarification: dict | None = None
+    llm_usage = Usage()
+
+    if body.scenario_id or body.scenario:
+        try:
+            scenario_id = resolve_scenario_id(body.scenario_id, body.scenario)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        scenario = SCENARIOS[scenario_id]
+        override_errors = validate_overrides(scenario.steps, body.plan_overrides)
+        if override_errors:
+            raise HTTPException(status_code=400, detail="; ".join(override_errors))
+        step_defs = apply_overrides(scenario.steps, body.plan_overrides)
+    else:
+        # Free-form request -> LLM planner (mock in demo, Claude if configured).
+        try:
+            outcome = await plan_request(
+                prompt=body.prompt,
+                language=body.language,
+                history=body.history,
+                parent_prompt=parent_prompt,
+                usage=llm_usage,
+            )
+        except PlanRejected as exc:
+            raise HTTPException(status_code=400, detail=f"Plan rejeté : {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 — LLM provider failure
+            raise HTTPException(
+                status_code=502, detail=f"Planificateur indisponible : {exc}"
+            ) from exc
+
+        if outcome.kind == "plan":
+            dynamic = _dynamic_scenario(outcome, body.prompt)
+            SCENARIOS[dynamic.id] = dynamic
+            scenario_id = dynamic.id
+            step_defs = list(dynamic.steps)
+        else:
+            scenario_id = "planner"
+            step_defs = []
+            clarification = {
+                "question": outcome.question,
+                "reason": outcome.reason,
+                "missing": outcome.missing,
+            }
 
     session = store.create(
         RunSession(
@@ -98,7 +171,13 @@ async def run(body: RunRequest) -> StreamingResponse:
             prompt=body.prompt,
             scenario_id=scenario_id,
             language=body.language,
-            steps=[StepRuntime(d) for d in step_defs],
+            history=history,
+            parent_run_id=body.parent_run_id,
+            llm_model=llm_usage.model,
+            llm_input_tokens=llm_usage.input_tokens,
+            llm_output_tokens=llm_usage.output_tokens,
+            steps=[StepRuntime(d) for d in (step_defs or [])],
+            clarification=clarification,
         )
     )
     return StreamingResponse(

@@ -92,6 +92,10 @@ const DICT = {
     guardLocked: "SOMA-GUARD — étape de contrôle non modifiable",
     actionParams: "Paramètres de l'action (JSON optionnel)",
     paramsInvalidJson: "JSON invalide — objet attendu, ex. {\"target\": \"v2.14.1\"}",
+    clarifyTitle: "SOMA a besoin d'une précision",
+    cannotDoTitle: "Demande hors périmètre",
+    missingLabel: "Manquant",
+    freeMission: "Mission libre (agent IA)",
   },
   en: {
     subtitle: "Multi-agent orchestration system — supervised console",
@@ -172,6 +176,10 @@ const DICT = {
     guardLocked: "SOMA-GUARD — non-editable control step",
     actionParams: "Action parameters (optional JSON)",
     paramsInvalidJson: "Invalid JSON — expected an object, e.g. {\"target\": \"v2.14.1\"}",
+    clarifyTitle: "SOMA needs a clarification",
+    cannotDoTitle: "Request out of scope",
+    missingLabel: "Missing",
+    freeMission: "Free mission (AI agent)",
   },
   ar: {
     subtitle: "نظام تنسيق متعددة الوكلاء — وحدة تحكم مُشرفة",
@@ -252,6 +260,10 @@ const DICT = {
     guardLocked: "SOMA-GUARD — خطوة مراقبة غير قابلة للتعديل",
     actionParams: "معاملات الإجراء (JSON اختياري)",
     paramsInvalidJson: "JSON غير صالح — يُتوقع كائن، مثال {\"target\": \"v2.14.1\"}",
+    clarifyTitle: "يحتاج SOMA إلى توضيح",
+    cannotDoTitle: "طلب خارج النطاق",
+    missingLabel: "ناقص",
+    freeMission: "مهمة حرة (وكيل الذكاء الاصطناعي)",
   },
 } as const;
 

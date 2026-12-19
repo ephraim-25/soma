@@ -602,6 +602,46 @@ export function RoiStrip({ roi }: { roi: RoiMetrics }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Clarification / cannot-do (LLM planner, lot 02)                     */
+/* ------------------------------------------------------------------ */
+
+export interface ClarifyItem {
+  kind: "clarify";
+  id: number;
+  question: string;
+  reason?: "incomplete" | "cannot_do" | "invalid_plan";
+  missing?: string[];
+}
+
+export function ClarifyBlock({ item }: { item: ClarifyItem }) {
+  const { t } = useI18n();
+  const cannot = item.reason === "cannot_do";
+  return (
+    <div className="block" style={{ borderColor: "var(--status-info)" }}>
+      <div className="block-head" style={{ cursor: "default" }}>
+        <span
+          className="tag"
+          style={{ color: "var(--status-info)", borderColor: "var(--status-info)" }}
+        >
+          {cannot ? "SOMA" : "?"}
+        </span>
+        <span>{cannot ? t("cannotDoTitle") : t("clarifyTitle")}</span>
+      </div>
+      <div className="hitl-body">
+        <p className="reason" style={{ margin: 0 }}>
+          {item.question}
+        </p>
+        {item.missing && item.missing.length > 0 && (
+          <div className="meta-line">
+            {t("missingLabel")}: <span className="ltr">{item.missing.join(", ")}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Final answer + audit export                                         */
 /* ------------------------------------------------------------------ */
 

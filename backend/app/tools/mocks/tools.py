@@ -343,6 +343,25 @@ class ExecSummaryTool(Tool):
         )
 
 
+# Server-side agent/risk declarations — the LLM planner can pick a tool but
+# never its agent or risk level (lot 02).
+_TOOL_META: dict[str, tuple[str, str]] = {
+    "repo_scan": ("SOMA-OPS", "read"),
+    "log_search": ("SOMA-OPS", "read"),
+    "metrics_query": ("SOMA-OPS", "read"),
+    "service_health_check": ("SOMA-SERVICE", "read"),
+    "guard_check": ("SOMA-GUARD", "read"),
+    "propose_rollout": ("SOMA-SERVICE", "reversible"),
+    "propose_rollback": ("SOMA-SERVICE", "irreversible"),
+    "execute_rollback": ("SOMA-SERVICE", "irreversible"),
+    "execute_rollout": ("SOMA-SERVICE", "reversible"),
+    "mask_pii": ("SOMA-GUARD", "reversible"),
+    "notify_incident_owner": ("SOMA-SERVICE", "reversible"),
+    "draft_postmortem": ("SOMA", "read"),
+    "exec_summary": ("SOMA", "read"),
+}
+
+
 def build_mock_tools() -> dict[str, Tool]:
     tools = [
         RepoScanTool(),
@@ -359,4 +378,6 @@ def build_mock_tools() -> dict[str, Tool]:
         DraftPostmortemTool(),
         ExecSummaryTool(),
     ]
+    for t in tools:
+        t.agent, t.risk_level = _TOOL_META[t.name]
     return {t.name: t for t in tools}
