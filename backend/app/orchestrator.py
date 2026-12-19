@@ -46,6 +46,30 @@ def _agent(defn: StepDef) -> AgentName:
     return cast(AgentName, defn.agent)
 
 
+# propose_* tools are preparations; the real action runs only after HITL
+# approval through their execute_* counterpart (lot 01).
+EXECUTE_TOOL_FOR = {
+    "propose_rollback": "execute_rollback",
+    "propose_rollout": "execute_rollout",
+}
+
+
+def _execute_tool_name(tool_name: str) -> str | None:
+    return EXECUTE_TOOL_FOR.get(tool_name)
+
+
+def _failed_result(tool_name: str, exc: Exception) -> ToolResult:
+    """ToolResult encoding an unexpected tool failure (never raises)."""
+    return ToolResult(
+        summary=f"Échec de l'outil '{tool_name}' : {exc}",
+        confidence_score=0.0,
+        confidence_rationale="Erreur interne de l'outil — aucune donnée exploitable.",
+        rationale=f"{type(exc).__name__}: {exc}",
+        evidence=[f"tool:{tool_name}", f"error:{type(exc).__name__}"],
+        failed=True,
+    )
+
+
 def _scenario(session: RunSession) -> ScenarioDef:
     return get_scenario(session.scenario_id)
 
@@ -76,13 +100,20 @@ def _plan_event(session: RunSession, replan: bool = False) -> PlanEvent:
     )
 
 
-def _tool_call_event(session: RunSession, rt: StepRuntime, tool_desc: str, params_summary: dict[str, str]) -> ToolCallEvent:
+def _tool_call_event(
+    session: RunSession,
+    rt: StepRuntime,
+    tool_desc: str,
+    params_summary: dict[str, str],
+    *,
+    tool_name: str | None = None,
+) -> ToolCallEvent:
     return ToolCallEvent(
         run_id=session.run_id,
         payload=ToolCallPayload(
             step_id=rt.step_id,
             agent=_agent(rt.defn),
-            tool=rt.defn.tool,
+            tool=tool_name or rt.defn.tool,
             params_summary=params_summary,
             description=tool_desc,
         ),
@@ -97,13 +128,14 @@ def _tool_result_event(
     override_summary: str | None = None,
     force_confidence: float | None = None,
     rejected: bool = False,
+    tool_name: str | None = None,
 ) -> ToolResultEvent:
     return ToolResultEvent(
         run_id=session.run_id,
         payload=ToolResultPayload(
             step_id=rt.step_id,
             agent=_agent(rt.defn),
-            tool=rt.defn.tool,
+            tool=tool_name or rt.defn.tool,
             summary=override_summary if override_summary is not None else result.summary,
             confidence_score=(
                 force_confidence if force_confidence is not None else result.confidence_score
@@ -117,6 +149,7 @@ def _tool_result_event(
             requires_approval=result.requires_approval,
             rejected=rejected,
             blocked=result.blocked,
+            failed=result.failed,
             block_reason=result.block_reason,
             guard_check=result.guard,
             roi_metrics=_roi(session),
@@ -152,14 +185,26 @@ def _hitl_event(
     )
 
 
-def _audit_result(session: RunSession, rt: StepRuntime, result: ToolResult) -> None:
-    tool = get_tool(rt.defn.tool)
-    params = {**rt.defn.params, "scenario_id": session.scenario_id, "prompt": session.prompt}
+def _audit_result(
+    session: RunSession,
+    rt: StepRuntime,
+    result: ToolResult,
+    *,
+    tool_name: str | None = None,
+) -> None:
+    name = tool_name or rt.defn.tool
+    try:
+        tool = get_tool(name)
+        params_summary = tool.params_summary(
+            {**rt.defn.params, "scenario_id": session.scenario_id, "prompt": session.prompt}
+        )
+    except Exception:  # noqa: BLE001 — audit must never break the stream
+        params_summary = {}
     append_audit(
         session,
         agent=_agent(rt.defn),
-        tool=rt.defn.tool,
-        params_summary=tool.params_summary(params),
+        tool=name,
+        params_summary=params_summary,
         rationale=result.rationale or result.summary,
         evidence=list(result.evidence),
         confidence_score=result.confidence_score,
@@ -247,19 +292,58 @@ async def _resolve_pending(session: RunSession, events: list[SomaEvent]) -> bool
     if pending.kind == "action":
         if approved:
             _audit_human(session, pending, "approved", comment)
-            events.append(
-                _tool_result_event(
-                    session,
-                    rt,
-                    _pending_as_result(pending),
-                    override_summary=(
-                        f"Action approuvée par un humain ({comment or 'sans commentaire'}). "
-                        "Exécution confirmée."
-                    ),
-                    force_confidence=1.0,
+            exec_name = _execute_tool_name(pending.tool)
+            exec_tool = None
+            if exec_name:
+                try:
+                    exec_tool = get_tool(exec_name)
+                except KeyError:
+                    exec_tool = None
+            if exec_tool is not None:
+                # The proposal was only a preparation — run the real action now.
+                params = {
+                    **rt.defn.params,
+                    **(session.action_params or {}),
+                    "scenario_id": session.scenario_id,
+                    "prompt": session.prompt,
+                }
+                events.append(
+                    _tool_call_event(
+                        session, rt, exec_tool.description,
+                        exec_tool.params_summary(params), tool_name=exec_name,
+                    )
                 )
-            )
-            rt.status = "done"
+                try:
+                    exec_result = await exec_tool.run(**params)
+                except Exception as exc:  # noqa: BLE001 — never break the stream
+                    exec_result = _failed_result(exec_name, exc)
+                _audit_result(session, rt, exec_result, tool_name=exec_name)
+                events.append(
+                    _tool_result_event(session, rt, exec_result, tool_name=exec_name)
+                )
+                rt.status = (
+                    "failed" if exec_result.failed
+                    else "blocked" if exec_result.blocked
+                    else "done"
+                )
+            else:
+                # Honest fallback: approved, but no executor is configured —
+                # nothing was executed, and we say so.
+                events.append(
+                    _tool_result_event(
+                        session,
+                        rt,
+                        _pending_as_result(pending),
+                        override_summary=(
+                            f"Action approuvée par un humain ({comment or 'sans commentaire'}). "
+                            f"Aucun outil d'exécution configuré pour « {pending.tool} » — "
+                            "proposition conservée, rien n'a été exécuté."
+                        ),
+                        force_confidence=1.0,
+                    )
+                )
+                rt.status = "done"
+            session.action_params = None
         else:
             _audit_human(session, pending, "rejected", comment)
             events.append(
@@ -388,7 +472,6 @@ async def advance(session: RunSession) -> list[SomaEvent]:
             session.cursor += 1
             continue
 
-        tool = get_tool(rt.defn.tool)
         params = {
             **rt.defn.params,
             "scenario_id": session.scenario_id,
@@ -397,13 +480,36 @@ async def advance(session: RunSession) -> list[SomaEvent]:
         rt.status = "running"
         agent = _agent(rt.defn)
 
+        try:
+            tool = get_tool(rt.defn.tool)
+        except KeyError as exc:
+            # Unknown tool: emit a readable failure, audit it, keep streaming.
+            events.append(
+                _tool_call_event(session, rt, "Outil inconnu du registre.", {})
+            )
+            result = _failed_result(rt.defn.tool, exc)
+            _audit_result(session, rt, result)
+            events.append(_tool_result_event(session, rt, result))
+            rt.status = "failed"
+            session.cursor += 1
+            continue
+
         events.append(
             _tool_call_event(session, rt, tool.description, tool.params_summary(params))
         )
 
-        result = await tool.run(**params)
+        try:
+            result = await tool.run(**params)
+        except Exception as exc:  # noqa: BLE001 — a tool must never break the stream
+            result = _failed_result(rt.defn.tool, exc)
+
         _audit_result(session, rt, result)
         events.append(_tool_result_event(session, rt, result))
+
+        if result.failed:
+            rt.status = "failed"
+            session.cursor += 1
+            continue
 
         internal_kind, payload_kind, reason = _classify(result)
 
@@ -435,28 +541,122 @@ async def advance(session: RunSession) -> list[SomaEvent]:
     return events
 
 
+# Final-answer strings derived from the REAL step statuses (lot 01) — the
+# scenario's fixed text is only used when every step actually succeeded.
+_ABORT_ANSWER = {
+    "fr": (
+        "Exécution interrompue : un opérateur humain a rejeté une étape "
+        "nécessitant une validation, et aucun Plan B n'était disponible. "
+        "Aucune action à risque n'a été exécutée."
+    ),
+    "en": (
+        "Execution interrupted: a human operator rejected a step requiring "
+        "validation, and no Plan B was available. No risky action was executed."
+    ),
+    "ar": (
+        "تم إيقاف التنفيذ: رفض مشغّل بشري خطوة تتطلب تحققًا، ولم تتوفر خطة "
+        "بديلة. لم يُنفَّذ أي إجراء محفوف بالمخاطر."
+    ),
+}
+
+_GENERIC_DONE = {
+    "fr": "Run terminé. Toutes les étapes se sont exécutées sans anomalie.",
+    "en": "Run complete. All steps executed without anomaly.",
+    "ar": "اكتمل التشغيل. نُفِّذت جميع الخطوات دون خلل.",
+}
+
+_RESERVE = {
+    "fr": "Mission terminée avec des réserves : {done}/{total} étapes exécutées.",
+    "en": "Mission completed with reservations: {done}/{total} steps executed.",
+    "ar": "اكتملت المهمة مع تحفظات: نُفِّذت {done} من {total} خطوات.",
+}
+_BLOCKED = {
+    "fr": "SOMA-GUARD a bloqué : {items}.",
+    "en": "SOMA-GUARD blocked: {items}.",
+    "ar": "حظر SOMA-GUARD: {items}.",
+}
+_PLANB_DONE = {
+    "fr": "Le Plan B a été exécuté.",
+    "en": "Plan B was executed.",
+    "ar": "نُفِّذت الخطة البديلة.",
+}
+_REJECTED = {
+    "fr": "Refusées par l'opérateur, non exécutées : {items}.",
+    "en": "Rejected by the operator, not executed: {items}.",
+    "ar": "رفضها المشغّل ولم تُنفَّذ: {items}.",
+}
+_FAILED = {
+    "fr": "Échec technique sur : {items}.",
+    "en": "Technical failure on: {items}.",
+    "ar": "فشل تقني في: {items}.",
+}
+_SENSITIVE_DONE = {
+    "fr": "Action sensible approuvée et exécutée : {items}.",
+    "en": "Sensitive action approved and executed: {items}.",
+    "ar": "إجراء حساس تمت الموافقة عليه ونُفِّذ: {items}.",
+}
+
+
+def _lang(session: RunSession) -> str:
+    return session.language if session.language in ("fr", "en", "ar") else "fr"
+
+
+def _tool_names(steps: list) -> str:
+    return ", ".join(sorted({s.defn.tool for s in steps}))
+
+
+def _compose_answer(session: RunSession, scenario: ScenarioDef) -> tuple[str, list[str]]:
+    """Build the final answer from actual step statuses — never claim an
+    action ran when it was rejected, blocked or never executed."""
+    lang = _lang(session)
+    if session.rejected:
+        return _ABORT_ANSWER[lang], ["audit:human_rejection"]
+
+    steps = session.steps
+    done = [s for s in steps if s.status == "done"]
+    blocked = [s for s in steps if s.status == "blocked"]
+    rejected = [s for s in steps if s.status == "rejected"]
+    failed = [s for s in steps if s.status == "failed"]
+    sensitive_done = [s for s in done if s.defn.risk_level != "read"]
+    plan_b_done = [s for s in done if s.step_id.startswith("b")]
+
+    clean = (
+        not blocked
+        and not rejected
+        and not failed
+        and len(done) == len(steps)
+        and len(steps) > 0
+    )
+    if clean:
+        answer = (
+            scenario.final_answers.get(lang)
+            or scenario.final_answer
+            or _GENERIC_DONE[lang]
+        )
+        return answer, list(scenario.sources)
+
+    parts = [_RESERVE[lang].format(done=len(done), total=len(steps))]
+    sources = list(scenario.sources)
+    if blocked:
+        parts.append(_BLOCKED[lang].format(items=_tool_names(blocked)))
+    if plan_b_done:
+        parts.append(_PLANB_DONE[lang])
+        sources.append("plan_b:activated")
+    if rejected:
+        parts.append(_REJECTED[lang].format(items=_tool_names(rejected)))
+        sources.append("audit:human_rejection")
+    if failed:
+        parts.append(_FAILED[lang].format(items=_tool_names(failed)))
+        sources.append("audit:tool_failures")
+    if sensitive_done:
+        parts.append(_SENSITIVE_DONE[lang].format(items=_tool_names(sensitive_done)))
+    return " ".join(parts), sources
+
+
 def _final_event(session: RunSession) -> FinalAnswerEvent:
     scenario = _scenario(session)
     roi = _roi(session)
-
-    base_answer = scenario.final_answers.get(session.language) or scenario.final_answer
-    if session.rejected:
-        answer = (
-            "Exécution interrompue : un opérateur humain a rejeté une étape "
-            "nécessitant une validation, et aucun Plan B n'était disponible. "
-            "Aucune action à risque n'a été exécutée."
-        )
-        sources = ["audit:human_rejection"]
-    elif any(s.status == "blocked" for s in session.steps) and session.done_count() < len(
-        session.steps
-    ):
-        answer = base_answer
-        sources = list(scenario.sources) + ["plan_b:activated"]
-    else:
-        answer = base_answer or (
-            "Run terminé. Toutes les étapes se sont exécutées sans anomalie."
-        )
-        sources = list(scenario.sources)
+    answer, sources = _compose_answer(session, scenario)
 
     return FinalAnswerEvent(
         run_id=session.run_id,

@@ -122,6 +122,8 @@ class ToolResultPayload(BaseModel):
     requires_approval: bool = False
     rejected: bool = False
     blocked: bool = False
+    # Tool raised / could not run — step marked "failed", stream continues.
+    failed: bool = False
     block_reason: str | None = None
     guard_check: GuardCheckResult | None = None
     roi_metrics: RoiMetrics | None = None
@@ -222,3 +224,6 @@ class ApproveRequest(BaseModel):
     comment: str | None = None
     # Optional plan edits applied to the remaining steps on resume.
     modified_plan: PlanOverrides | None = None
+    # Optional parameter overrides merged into the action being approved
+    # (used when the approved step is executed after the pause).
+    action_params: dict[str, Any] | None = None

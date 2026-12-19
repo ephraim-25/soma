@@ -36,6 +36,8 @@ class ToolResult:
     guard: GuardCheckResult | None = None
     blocked: bool = False
     block_reason: str | None = None
+    # Unexpected tool failure (exception, missing implementation).
+    failed: bool = False
     data: dict[str, Any] = field(default_factory=dict)
 
 

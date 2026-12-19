@@ -88,6 +88,10 @@ const DICT = {
     irreversibleLock: "Action irréversible",
     autoReversible: "Exécuté automatiquement · action réversible",
     planSteps: "étapes",
+    toolFailed: "Échec",
+    guardLocked: "SOMA-GUARD — étape de contrôle non modifiable",
+    actionParams: "Paramètres de l'action (JSON optionnel)",
+    paramsInvalidJson: "JSON invalide — objet attendu, ex. {\"target\": \"v2.14.1\"}",
   },
   en: {
     subtitle: "Multi-agent orchestration system — supervised console",
@@ -164,6 +168,10 @@ const DICT = {
     irreversibleLock: "Irreversible action",
     autoReversible: "Executed automatically · reversible action",
     planSteps: "steps",
+    toolFailed: "Failed",
+    guardLocked: "SOMA-GUARD — non-editable control step",
+    actionParams: "Action parameters (optional JSON)",
+    paramsInvalidJson: "Invalid JSON — expected an object, e.g. {\"target\": \"v2.14.1\"}",
   },
   ar: {
     subtitle: "نظام تنسيق متعددة الوكلاء — وحدة تحكم مُشرفة",
@@ -240,6 +248,10 @@ const DICT = {
     irreversibleLock: "إجراء غير قابل للتراجع",
     autoReversible: "نُفِّذ تلقائيًا · إجراء قابل للتراجع",
     planSteps: "خطوات",
+    toolFailed: "فشل",
+    guardLocked: "SOMA-GUARD — خطوة مراقبة غير قابلة للتعديل",
+    actionParams: "معاملات الإجراء (JSON اختياري)",
+    paramsInvalidJson: "JSON غير صالح — يُتوقع كائن، مثال {\"target\": \"v2.14.1\"}",
   },
 } as const;
 

@@ -164,6 +164,7 @@
             "requires_approval": { "type": "boolean" },
             "rejected": { "type": "boolean" },
             "blocked": { "type": "boolean" },
+            "failed": { "type": "boolean" },
             "block_reason": { "type": ["string", "null"] },
             "guard_check": { "anyOf": [{ "$ref": "#/$defs/guardCheck" }, { "type": "null" }] },
             "roi_metrics": { "anyOf": [{ "$ref": "#/$defs/roiMetrics" }, { "type": "null" }] }

@@ -7,6 +7,7 @@ import type {
   AgentName,
   HitlRequiredEvent,
   PlanEvent,
+  PlanOverrides,
   PlanStep,
   RoiMetrics,
   ScenarioInfo,
@@ -259,7 +260,12 @@ function Shell() {
     void launch(lastRun.prompt, lastRun.scenarioId, buildOverrides());
   };
 
-  const decide = async (hitlId: number, approved: boolean, comment: string | null) => {
+  const decide = async (
+    hitlId: number,
+    approved: boolean,
+    comment: string | null,
+    edits?: { modified_plan?: PlanOverrides | null; action_params?: Record<string, unknown> | null },
+  ) => {
     const hitl = items.find((i): i is HitlItem => i.kind === "hitl" && i.id === hitlId);
     if (!hitl || hitl.status !== "pending") return;
     setError(null);
@@ -273,7 +279,13 @@ function Shell() {
     setStatus("running");
     try {
       await approveRun(
-        { approval_id: hitl.payload.approval_id, approved, comment },
+        {
+          approval_id: hitl.payload.approval_id,
+          approved,
+          comment,
+          modified_plan: edits?.modified_plan ?? null,
+          action_params: edits?.action_params ?? null,
+        },
         handleEvent,
       );
       setStatus((s) => (s === "running" ? "idle" : s));
@@ -461,14 +473,16 @@ function Shell() {
                     const s = stepById.get(stepId);
                     if (!s) return null;
                     const excluded = planExcluded.has(stepId);
+                    const isGuard = s.agent === "SOMA-GUARD";
                     return (
                       <li key={stepId} className={`pe-row${excluded ? " excluded" : ""}`}>
                         <input
                           type="checkbox"
                           className="pe-check"
                           checked={!excluded}
+                          disabled={isGuard}
                           onChange={() => toggleExclude(stepId)}
-                          title={t("excludeStep")}
+                          title={isGuard ? t("guardLocked") : t("excludeStep")}
                           aria-label={t("excludeStep")}
                         />
                         <span className="mono ltr" style={{ fontSize: 10, color: "var(--muted)" }}>
@@ -484,7 +498,7 @@ function Shell() {
                         <span className="pe-tools">
                           <button
                             className="pe-icon"
-                            disabled={idx === 0}
+                            disabled={isGuard || idx === 0}
                             onClick={() => moveStep(stepId, -1)}
                             title={t("moveUp")}
                             aria-label={t("moveUp")}
@@ -493,7 +507,7 @@ function Shell() {
                           </button>
                           <button
                             className="pe-icon"
-                            disabled={idx === displayOrder.length - 1}
+                            disabled={isGuard || idx === displayOrder.length - 1}
                             onClick={() => moveStep(stepId, 1)}
                             title={t("moveDown")}
                             aria-label={t("moveDown")}
@@ -538,7 +552,9 @@ function Shell() {
                       // Only the resume stream disables the card — while
                       // "awaiting" the human must be able to act (A/M/R).
                       busy={status === "running"}
-                      onDecide={(approved, comment) => decide(item.id, approved, comment)}
+                      onDecide={(approved, comment, edits) =>
+                        decide(item.id, approved, comment, edits)
+                      }
                     />
                   );
                 case "final":

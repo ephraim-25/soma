@@ -67,6 +67,8 @@ class RunSession:
     decision: str | None = None  # "approved" | "rejected"
     decision_comment: str | None = None
     modified_plan: PlanOverrides | None = None
+    # Parameter overrides supplied with /approve, merged into the approved action.
+    action_params: dict[str, Any] | None = None
     audit: list[AuditEntryOut] = field(default_factory=list)
     rejected: bool = False
 
@@ -127,6 +129,7 @@ class SessionStore:
         approved: bool,
         comment: str | None,
         modified_plan: PlanOverrides | None = None,
+        action_params: dict[str, Any] | None = None,
     ) -> RunSession | None:
         """Mark a paused session as approved/rejected. Returns None if unknown."""
         with self._lock:
@@ -137,6 +140,8 @@ class SessionStore:
             session.decision_comment = comment
             if modified_plan is not None:
                 session.modified_plan = modified_plan
+            if action_params is not None:
+                session.action_params = action_params
             session.status = SessionStatus.RUNNING
             return session
 

@@ -16,7 +16,13 @@ from fastapi.responses import StreamingResponse
 
 from .config import get_settings
 from .orchestrator import advance
-from .scenarios import apply_overrides, resolve_scenario_id, scenario_public, SCENARIOS
+from .scenarios import (
+    apply_overrides,
+    resolve_scenario_id,
+    scenario_public,
+    validate_overrides,
+    SCENARIOS,
+)
 from .schemas import ApproveRequest, RunRequest, SomaEvent
 from .session import RunSession, SessionStatus, StepRuntime, store
 
@@ -81,6 +87,9 @@ async def run(body: RunRequest) -> StreamingResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     scenario = SCENARIOS[scenario_id]
+    override_errors = validate_overrides(scenario.steps, body.plan_overrides)
+    if override_errors:
+        raise HTTPException(status_code=400, detail="; ".join(override_errors))
     step_defs = apply_overrides(scenario.steps, body.plan_overrides)
 
     session = store.create(
@@ -110,7 +119,18 @@ async def approve(body: ApproveRequest) -> StreamingResponse:
             status_code=409,
             detail=f"Run is not awaiting approval (status={session.status.value})",
         )
-    store.resolve(body.approval_id, body.approved, body.comment, body.modified_plan)
+    if body.modified_plan is not None:
+        remaining = [s.defn for s in session.steps[session.cursor + 1 :]]
+        override_errors = validate_overrides(remaining, body.modified_plan)
+        if override_errors:
+            raise HTTPException(status_code=400, detail="; ".join(override_errors))
+    store.resolve(
+        body.approval_id,
+        body.approved,
+        body.comment,
+        body.modified_plan,
+        body.action_params,
+    )
     return StreamingResponse(
         _event_stream(session),
         media_type="text/event-stream",

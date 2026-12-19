@@ -7,6 +7,7 @@ import type {
   AgentName,
   AuditEntry,
   HitlRequiredEvent,
+  PlanOverrides,
   PlanStep,
   RiskLevel,
   RoiMetrics,
@@ -60,8 +61,13 @@ function Chevron() {
   return <span className="chev">▸</span>;
 }
 
-function confidenceClass(score: number, rejected?: boolean, blocked?: boolean): string {
-  if (rejected || blocked) return "conf rejected";
+function confidenceClass(
+  score: number,
+  rejected?: boolean,
+  blocked?: boolean,
+  failed?: boolean,
+): string {
+  if (rejected || blocked || failed) return "conf rejected";
   if (score >= 0.8) return "conf high";
   if (score >= 0.6) return "conf mid";
   return "conf low";
@@ -71,18 +77,22 @@ function ConfidenceBadge({
   score,
   rejected,
   blocked,
+  failed,
 }: {
   score: number;
   rejected?: boolean;
   blocked?: boolean;
+  failed?: boolean;
 }) {
   const { t } = useI18n();
-  const label = blocked
-    ? t("confidenceBlocked")
-    : rejected
-      ? t("confidenceRejected")
-      : `${Math.round(score * 100)}%`;
-  return <span className={confidenceClass(score, rejected, blocked)}>{label}</span>;
+  const label = failed
+    ? t("toolFailed")
+    : blocked
+      ? t("confidenceBlocked")
+      : rejected
+        ? t("confidenceRejected")
+        : `${Math.round(score * 100)}%`;
+  return <span className={confidenceClass(score, rejected, blocked, failed)}>{label}</span>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -176,6 +186,7 @@ export function ToolBlock({ item }: { item: ToolItem }) {
               score={result.confidence_score}
               rejected={result.rejected}
               blocked={result.blocked}
+              failed={result.failed}
             />
           </>
         )}
@@ -195,6 +206,11 @@ export function ToolBlock({ item }: { item: ToolItem }) {
         {result?.block_reason && (
           <div className="summary-line" style={{ color: "var(--red)" }}>
             {result.block_reason}
+          </div>
+        )}
+        {result?.failed && (
+          <div className="summary-line" style={{ color: "var(--red)" }}>
+            {t("toolFailed")} — {result.summary}
           </div>
         )}
         {result?.guard_check && result.guard_check.result !== "pass" && (
@@ -249,6 +265,20 @@ function isEditableTarget(el: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
 }
 
+interface SavedStep {
+  step_id: string;
+  agent: AgentName;
+  tool: string;
+  title: string;
+  risk_level?: RiskLevel;
+  status?: string;
+}
+
+export interface HitlEdits {
+  modified_plan?: PlanOverrides | null;
+  action_params?: Record<string, unknown> | null;
+}
+
 export function HitlCard({
   item,
   busy,
@@ -256,14 +286,28 @@ export function HitlCard({
 }: {
   item: HitlItem;
   busy: boolean;
-  onDecide: (approved: boolean, comment: string | null) => void;
+  onDecide: (approved: boolean, comment: string | null, edits?: HitlEdits) => void;
 }) {
   const { t } = useI18n();
   const { payload, status } = item;
   const [comment, setComment] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [excl, setExcl] = useState<Set<string>>(new Set());
+  const [ord, setOrd] = useState<string[] | null>(null);
+  const [paramsText, setParamsText] = useState("");
+  const [paramsError, setParamsError] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const irreversible = payload.risk_level === "irreversible";
   const cls = `block hitl ${status}${irreversible ? " irreversible" : ""}`;
+
+  /* Remaining steps the human may still edit (status "pending" in the
+     saved_state snapshot — everything after the paused step). */
+  const savedSteps = (
+    (payload.saved_state as { steps?: SavedStep[] } | undefined)?.steps ?? []
+  ).filter((s) => s.status === "pending");
+  const baseOrder = savedSteps.map((s) => s.step_id);
+  const displayOrder = ord ?? baseOrder;
+  const stepById = new Map(savedSteps.map((s) => [s.step_id, s]));
 
   const isBlocked =
     payload.reason?.includes("bloqu") || payload.action_summary?.startsWith("BLOQUÉ");
@@ -274,6 +318,60 @@ export function HitlCard({
         ? t("hitlBlocked")
         : t("hitlLowConf");
 
+  const toggleExcl = (id: string) =>
+    setExcl((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const moveStep = (id: string, dir: -1 | 1) => {
+    const order = [...displayOrder];
+    const i = order.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    setOrd(order);
+  };
+
+  const buildEdits = (): HitlEdits | undefined => {
+    const edits: HitlEdits = {};
+    const reordered = displayOrder.some((id, i) => id !== baseOrder[i]);
+    if (excl.size > 0 || reordered) {
+      edits.modified_plan = {
+        exclude_step_ids: [...excl],
+        order: reordered ? displayOrder : undefined,
+      };
+    }
+    const text = paramsText.trim();
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          setParamsError(true);
+          return undefined;
+        }
+        edits.action_params = parsed as Record<string, unknown>;
+      } catch {
+        setParamsError(true);
+        return undefined;
+      }
+    }
+    setParamsError(false);
+    return Object.keys(edits).length ? edits : undefined;
+  };
+
+  const decide = (approved: boolean) => {
+    if (!approved) {
+      onDecide(false, comment.trim() || null);
+      return;
+    }
+    const edits = buildEdits();
+    if (paramsError || (paramsText.trim() && edits === undefined)) return;
+    onDecide(true, comment.trim() || null, edits);
+  };
+
   /* Keyboard shortcuts A / M / R when no field has focus. */
   useEffect(() => {
     if (status !== "pending" || busy) return;
@@ -283,18 +381,19 @@ export function HitlCard({
       const key = e.key.toLowerCase();
       if (key === "a") {
         e.preventDefault();
-        onDecide(true, comment.trim() || null);
+        decide(true);
       } else if (key === "m") {
         e.preventDefault();
-        textareaRef.current?.focus();
+        setEditing((v) => !v);
       } else if (key === "r") {
         e.preventDefault();
-        onDecide(false, comment.trim() || null);
+        decide(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [status, busy, comment, onDecide]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, busy, comment, excl, ord, paramsText, onDecide]);
 
   return (
     <div className={cls}>
@@ -347,26 +446,106 @@ export function HitlCard({
               onChange={(e) => setComment(e.target.value)}
               disabled={busy}
             />
+
+            {/* Lot 01 — real "Modifier": edit remaining steps / action params */}
+            {editing && (
+              <div className="plan-editor" style={{ marginTop: 10 }}>
+                {savedSteps.length > 0 && (
+                  <>
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>
+                      {t("planEditableHint")}
+                    </div>
+                    <ol className="pe-list">
+                      {displayOrder.map((stepId, idx) => {
+                        const s = stepById.get(stepId);
+                        if (!s) return null;
+                        const isGuard = s.agent === "SOMA-GUARD";
+                        const excluded = excl.has(stepId);
+                        return (
+                          <li key={stepId} className={`pe-row${excluded ? " excluded" : ""}`}>
+                            <input
+                              type="checkbox"
+                              className="pe-check"
+                              checked={!excluded}
+                              disabled={isGuard}
+                              onChange={() => toggleExcl(stepId)}
+                              title={isGuard ? t("guardLocked") : t("excludeStep")}
+                              aria-label={t("excludeStep")}
+                            />
+                            <span className="mono ltr" style={{ fontSize: 10, color: "var(--muted)" }}>
+                              {idx + 1}.
+                            </span>
+                            <span className="mono ltr" style={{ fontSize: 10, color: "var(--accent)" }}>
+                              {s.tool}
+                            </span>
+                            <span className="pe-title">{s.title}</span>
+                            <span className="mono ltr" style={{ fontSize: 10, color: "var(--muted)" }}>
+                              {s.agent}
+                            </span>
+                            <span className="pe-tools">
+                              <button
+                                className="pe-icon"
+                                disabled={isGuard || idx === 0}
+                                onClick={() => moveStep(stepId, -1)}
+                                title={t("moveUp")}
+                                aria-label={t("moveUp")}
+                              >
+                                ↑
+                              </button>
+                              <button
+                                className="pe-icon"
+                                disabled={isGuard || idx === displayOrder.length - 1}
+                                onClick={() => moveStep(stepId, 1)}
+                                title={t("moveDown")}
+                                aria-label={t("moveDown")}
+                              >
+                                ↓
+                              </button>
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </>
+                )}
+                {payload.kind === "action" && (
+                  <div style={{ marginTop: 8 }}>
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>
+                      {t("actionParams")}
+                    </div>
+                    <textarea
+                      className="mono ltr"
+                      style={{ minHeight: 48, fontSize: 12 }}
+                      placeholder='{"target": "v2.14.1"}'
+                      value={paramsText}
+                      onChange={(e) => {
+                        setParamsText(e.target.value);
+                        setParamsError(false);
+                      }}
+                      disabled={busy}
+                    />
+                    {paramsError && (
+                      <div style={{ fontSize: 11, color: "var(--red)", marginTop: 4 }}>
+                        {t("paramsInvalidJson")}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="actions">
-              <button
-                className="btn"
-                disabled={busy}
-                onClick={() => onDecide(true, comment.trim() || null)}
-              >
+              <button className="btn" disabled={busy} onClick={() => decide(true)}>
                 {t("approve")} <kbd>A</kbd>
               </button>
               <button
-                className="btn secondary"
+                className={editing ? "btn secondary" : "btn ghost"}
                 disabled={busy}
-                onClick={() => textareaRef.current?.focus()}
+                onClick={() => setEditing((v) => !v)}
               >
                 {t("modify")} <kbd>M</kbd>
               </button>
-              <button
-                className="btn danger"
-                disabled={busy}
-                onClick={() => onDecide(false, comment.trim() || null)}
-              >
+              <button className="btn danger" disabled={busy} onClick={() => decide(false)}>
                 {t("reject")} <kbd>R</kbd>
               </button>
               <span className="keys-hint ltr">{t("keysHint")}</span>

@@ -369,6 +369,87 @@ def apply_overrides(
     return kept
 
 
+def _transitive_dependents(steps: list[StepDef]) -> dict[str, set[str]]:
+    """Map each step_id to the set of step_ids that (transitively) depend on it."""
+    dependents: dict[str, set[str]] = {s.step_id: set() for s in steps}
+    changed = True
+    while changed:
+        changed = False
+        for s in steps:
+            for dep in s.depends_on:
+                if dep in dependents:
+                    before = len(dependents[dep])
+                    dependents[dep].add(s.step_id)
+                    dependents[dep] |= {
+                        d for d in dependents.get(s.step_id, set())
+                    }
+                    if len(dependents[dep]) != before:
+                        changed = True
+    return dependents
+
+
+def validate_overrides(steps: list[StepDef], overrides: PlanOverrides | None) -> list[str]:
+    """Check PlanOverrides against governance rules. Returns a list of errors.
+
+    Rules (lot 01):
+    - unknown step ids are rejected;
+    - a SOMA-GUARD step can never be excluded (the guard must always run);
+    - a step cannot be excluded while a kept step still depends on it;
+    - in the effective order, a SOMA-GUARD step must precede every kept step
+      that depends on it (it protects those actions);
+    - the resulting plan must not be empty.
+    """
+    if overrides is None:
+        return []
+    errors: list[str] = []
+    by_id = {s.step_id: s for s in steps}
+    known = set(by_id)
+
+    for sid in overrides.exclude_step_ids:
+        if sid not in known:
+            errors.append(f"unknown step_id '{sid}'")
+    if overrides.order:
+        for sid in overrides.order:
+            if sid not in known:
+                errors.append(f"unknown step_id '{sid}' in order")
+    if errors:
+        return errors
+
+    excluded = set(overrides.exclude_step_ids)
+    kept = [s for s in steps if s.step_id not in excluded]
+
+    if not kept:
+        errors.append("plan would be empty: at least one step must remain")
+        return errors
+
+    for sid in excluded:
+        step = by_id[sid]
+        if step.agent == "SOMA-GUARD":
+            errors.append(
+                f"step '{sid}' is a SOMA-GUARD control and cannot be excluded"
+            )
+        for other in kept:
+            if sid in other.depends_on:
+                errors.append(
+                    f"step '{other.step_id}' depends on excluded step '{sid}'"
+                )
+
+    # Guard ordering: every kept step that transitively depends on a guard
+    # step must run after it.
+    effective = apply_overrides(steps, overrides)
+    position = {s.step_id: i for i, s in enumerate(effective)}
+    dependents = _transitive_dependents(steps)
+    for s in effective:
+        if s.agent != "SOMA-GUARD":
+            continue
+        for dep_id in dependents.get(s.step_id, set()):
+            if dep_id in position and position[dep_id] < position[s.step_id]:
+                errors.append(
+                    f"SOMA-GUARD step '{s.step_id}' must run before '{dep_id}'"
+                )
+    return errors
+
+
 def scenario_public(s: ScenarioDef) -> dict[str, Any]:
     return {
         "id": s.id,

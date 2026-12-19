@@ -104,6 +104,7 @@ export interface ToolResultEvent extends EventBase<
     requires_approval?: boolean;
     rejected?: boolean;
     blocked?: boolean;
+    failed?: boolean;
     block_reason?: string | null;
     guard_check?: GuardCheckResult | null;
     roi_metrics?: RoiMetrics | null;
@@ -173,6 +174,7 @@ export interface ApproveRequest {
   approved: boolean;
   comment?: string | null;
   modified_plan?: PlanOverrides | null;
+  action_params?: Record<string, unknown> | null;
 }
 
 export interface ScenarioInfo {

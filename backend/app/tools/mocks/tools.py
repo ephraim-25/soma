@@ -227,6 +227,54 @@ class ProposeRollbackTool(Tool):
         )
 
 
+class ExecuteRollbackTool(Tool):
+    """Real action behind `propose_rollback` — runs only after HITL approval."""
+
+    name = "execute_rollback"
+    description = "Execute the approved rollback to the previous stable version."
+
+    async def run(self, target: str = "payment-portal", **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary=(
+                f"Rollback exécuté : {target} → version précédente stable "
+                "(v2.14.1). Trafic rebasculé, erreurs 500 résorbées en ~5 min."
+            ),
+            confidence_score=0.96,
+            confidence_rationale=CONF_HIGH,
+            rationale="Exécution réelle post-approbation ; métriques de rétablissement observées.",
+            evidence=["rollback:v2.14.1", "errors:-99%", "mttr:5min"],
+            risk_level="irreversible",
+            reversible=True,
+            rollback_tool="propose_rollout",
+            data={"target": target, "restored_version": "v2.14.1"},
+        )
+
+
+class ExecuteRolloutTool(Tool):
+    """Real action behind `propose_rollout` — runs only after HITL approval."""
+
+    name = "execute_rollout"
+    description = "Execute the approved rollout to the requested target."
+
+    async def run(self, target: str = "staging", **_: Any) -> ToolResult:
+        await asyncio.sleep(0.05)
+        return ToolResult(
+            summary=(
+                f"Déploiement exécuté vers '{target}' : santé vérifiée "
+                "post-déploiement, aucune erreur détectée."
+            ),
+            confidence_score=0.94,
+            confidence_rationale=CONF_HIGH,
+            rationale="Exécution réelle post-approbation ; sondes post-déploiement nominales.",
+            evidence=["deploy:ok", "health:200", f"target:{target}"],
+            risk_level="reversible",
+            reversible=True,
+            rollback_tool="execute_rollback",
+            data={"target": target, "status": "deployed"},
+        )
+
+
 class MaskPiiTool(Tool):
     name = "mask_pii"
     description = "Mask PII fields in a payload (SOMA-GUARD remediation)."
@@ -304,6 +352,8 @@ def build_mock_tools() -> dict[str, Tool]:
         GuardCheckTool(),
         ProposeRolloutTool(),
         ProposeRollbackTool(),
+        ExecuteRollbackTool(),
+        ExecuteRolloutTool(),
         MaskPiiTool(),
         NotifyIncidentOwnerTool(),
         DraftPostmortemTool(),
