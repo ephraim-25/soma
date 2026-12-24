@@ -193,6 +193,28 @@ class Connector(Base):
     updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class Schedule(Base):
+    """Recurring mission (lot 04 — point 5): prompt or scripted scenario run
+    on a frequency. `next_run_at` is claimed before execution so two workers
+    never fire the same occurrence."""
+
+    __tablename__ = "schedules"
+
+    id = Column(String(32), primary_key=True, default=_uuid)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    prompt = Column(String(4000), nullable=False)
+    scenario_id = Column(String(120), nullable=True)
+    language = Column(String(5), nullable=False, default="fr")
+    frequency = Column(String(10), nullable=False, default="daily")  # hourly|daily|weekly
+    weekday = Column(Integer, nullable=True)  # 0=Mon..6=Sun, weekly only
+    enabled = Column(Integer, nullable=False, default=1)
+    next_run_at = Column(DateTime(timezone=True), nullable=False)
+    last_run_at = Column(DateTime(timezone=True), nullable=True)
+    last_run_id = Column(String(64), nullable=True)
+    created_by = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
 class OrgUsage(Base):
     """Monthly real LLM spend per organisation (cost cap, lot 03)."""
 
@@ -677,6 +699,135 @@ def delete_connector(connector_id: str, org_id: str) -> bool:
         s.delete(row)
         s.commit()
         return True
+
+
+# ---------------------------------------------------------------------------
+# Schedules (lot 04 — point 5)
+# ---------------------------------------------------------------------------
+
+
+def create_schedule(org_id: str, prompt: str, scenario_id: str | None,
+                     language: str, frequency: str, weekday: int | None,
+                     next_run_at: datetime, created_by: str) -> Schedule:
+    with db_session() as s:
+        row = Schedule(
+            org_id=org_id, prompt=prompt, scenario_id=scenario_id,
+            language=language, frequency=frequency, weekday=weekday,
+            next_run_at=next_run_at, created_by=created_by,
+        )
+        s.add(row)
+        s.commit()
+        s.refresh(row)
+        s.expunge(row)
+        return row
+
+
+def list_schedules(org_id: str) -> list[Schedule]:
+    with db_session() as s:
+        rows = (
+            s.query(Schedule)
+            .filter(Schedule.org_id == org_id)
+            .order_by(Schedule.created_at.desc())
+            .all()
+        )
+        for r in rows:
+            s.expunge(r)
+        return rows
+
+
+def get_schedule(schedule_id: str, org_id: str) -> Schedule | None:
+    with db_session() as s:
+        row = (
+            s.query(Schedule)
+            .filter(Schedule.id == schedule_id, Schedule.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        s.expunge(row)
+        return row
+
+
+def update_schedule(schedule_id: str, org_id: str, **fields) -> Schedule | None:
+    allowed = {
+        "prompt", "scenario_id", "language", "frequency", "weekday",
+        "enabled", "next_run_at", "last_run_at", "last_run_id",
+    }
+    with db_session() as s:
+        row = (
+            s.query(Schedule)
+            .filter(Schedule.id == schedule_id, Schedule.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        for k, v in fields.items():
+            if k in allowed:
+                setattr(row, k, v)
+        s.commit()
+        s.refresh(row)
+        s.expunge(row)
+        return row
+
+
+def delete_schedule(schedule_id: str, org_id: str) -> bool:
+    with db_session() as s:
+        row = (
+            s.query(Schedule)
+            .filter(Schedule.id == schedule_id, Schedule.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return False
+        s.delete(row)
+        s.commit()
+        return True
+
+
+def claim_due_schedules(now: datetime) -> list[Schedule]:
+    """Atomically-ish claim every enabled schedule whose next_run_at <= now:
+    next_run_at is advanced BEFORE the mission runs so a second poller (or a
+    worker restart) cannot fire the same occurrence twice."""
+    out: list[Schedule] = []
+    with db_session() as s:
+        rows = (
+            s.query(Schedule)
+            .filter(Schedule.enabled == 1, Schedule.next_run_at <= now)
+            .all()
+        )
+        for r in rows:
+            nxt = _next_run_after(r.frequency, r.weekday, r.next_run_at)
+            r.next_run_at = nxt
+            out.append(r)
+        s.commit()
+        for r in out:
+            s.expunge(r)
+    return out
+
+
+def mark_schedule_run(schedule_id: str, run_id: str, ran_at: datetime) -> None:
+    with db_session() as s:
+        row = s.query(Schedule).filter(Schedule.id == schedule_id).one_or_none()
+        if row is not None:
+            row.last_run_at = ran_at
+            row.last_run_id = run_id
+            s.commit()
+
+
+def _next_run_after(frequency: str, weekday: int | None, after: datetime) -> datetime:
+    from datetime import timedelta
+
+    base = _aware(after)
+    if frequency == "hourly":
+        return base + timedelta(hours=1)
+    if frequency == "weekly":
+        delta = timedelta(days=7)
+        if weekday is not None:
+            # Advance to the next occurrence of the chosen weekday.
+            days = (weekday - base.weekday()) % 7 or 7
+            delta = timedelta(days=days)
+        return base + delta
+    return base + timedelta(days=1)  # daily (default)
 
 
 # ---------------------------------------------------------------------------

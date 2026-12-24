@@ -420,3 +420,87 @@ export async function connectProvider(provider: string): Promise<ConnectorInfo> 
 export async function disconnectProvider(id: string): Promise<void> {
   await fetch(`${API_URL}/connectors/${id}`, { method: "DELETE", ...FETCH_OPTS });
 }
+
+// ---------------------------------------------------------------------------
+// Schedules (lot 04 — point 5)
+// ---------------------------------------------------------------------------
+
+export type ScheduleInfo = {
+  id: string;
+  prompt: string;
+  scenario_id: string | null;
+  language: string;
+  frequency: "hourly" | "daily" | "weekly";
+  weekday: number | null;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_run_id: string | null;
+  created_by: string;
+  created_at: string | null;
+};
+
+export async function listSchedules(): Promise<ScheduleInfo[]> {
+  try {
+    const res = await fetch(`${API_URL}/schedules`, FETCH_OPTS);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { schedules: ScheduleInfo[] };
+    return json.schedules ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createSchedule(body: {
+  prompt: string;
+  scenario_id?: string | null;
+  language?: string;
+  frequency?: string;
+  weekday?: number | null;
+}): Promise<ScheduleInfo> {
+  const res = await fetch(`${API_URL}/schedules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    ...FETCH_OPTS,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const json = (await res.json()) as { detail?: string };
+      if (json.detail) detail = json.detail;
+    } catch {
+      /* non-JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return (await res.json()) as ScheduleInfo;
+}
+
+export async function patchSchedule(
+  id: string,
+  fields: Partial<Pick<ScheduleInfo, "enabled" | "prompt" | "frequency">>,
+): Promise<ScheduleInfo> {
+  const res = await fetch(`${API_URL}/schedules/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(fields),
+    ...FETCH_OPTS,
+  });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  return (await res.json()) as ScheduleInfo;
+}
+
+export async function deleteSchedule(id: string): Promise<void> {
+  await fetch(`${API_URL}/schedules/${id}`, { method: "DELETE", ...FETCH_OPTS });
+}
+
+export async function runScheduleNow(id: string): Promise<string> {
+  const res = await fetch(`${API_URL}/schedules/${id}/run-now`, {
+    method: "POST",
+    ...FETCH_OPTS,
+  });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  const json = (await res.json()) as { run_id: string };
+  return json.run_id;
+}

@@ -1009,3 +1009,21 @@ kbd {
   font-size: 10px;
   white-space: nowrap;
 }
+
+/* ---- Schedules (lot 04 — point 5) ---- */
+.sched-create {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.sched-input {
+  flex: 1;
+  min-width: 200px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+}

@@ -285,6 +285,25 @@ class ApproveRequest(BaseModel):
 # Auth & audit (lot 03) — not part of the SSE contract
 # ---------------------------------------------------------------------------
 
+class ScheduleCreate(BaseModel):
+    """Recurring mission (lot 04 — point 5)."""
+
+    prompt: str = Field(min_length=1, max_length=4000)
+    scenario_id: str | None = None
+    language: Literal["fr", "en", "ar"] = "fr"
+    frequency: Literal["hourly", "daily", "weekly"] = "daily"
+    weekday: int | None = Field(default=None, ge=0, le=6)  # weekly only
+
+
+class SchedulePatch(BaseModel):
+    prompt: str | None = Field(default=None, min_length=1, max_length=4000)
+    scenario_id: str | None = None
+    language: Literal["fr", "en", "ar"] | None = None
+    frequency: Literal["hourly", "daily", "weekly"] | None = None
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    enabled: bool | None = None
+
+
 UserRole = Literal["admin", "manager", "employee"]
 _APPROVER_ROLES = ("admin", "manager")
 

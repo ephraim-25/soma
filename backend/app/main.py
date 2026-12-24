@@ -14,6 +14,7 @@ import asyncio
 import re
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
@@ -52,16 +53,29 @@ from .schemas import (
     MemberCreateRequest,
     RegisterRequest,
     RunRequest,
+    ScheduleCreate,
+    SchedulePatch,
     SomaEvent,
     UserOut,
 )
 from .security import hash_password, verify_password
 from .session import RunSession, SessionStatus, StepRuntime, store
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Start the background mission scheduler (lot 04 — point 5)."""
+    from . import scheduler
+
+    scheduler.start()
+    yield
+    scheduler.stop()
+
+
 app = FastAPI(
     title="SOMA Backend",
     version="0.2.0",
     description="Create AI Agents Championship — supervised multi-agent orchestrator with HITL governance.",
+    lifespan=lifespan,
 )
 
 settings = get_settings()
@@ -779,3 +793,90 @@ def disconnect_provider(connector_id: str, user=Depends(current_user)) -> Respon
     if not db.delete_connector(connector_id, user.org_id):
         raise HTTPException(status_code=404, detail="Unknown connector")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Schedules (lot 04 — point 5): recurring missions + HITL inbox notification
+# ---------------------------------------------------------------------------
+
+
+def _schedule_out(s) -> dict:
+    return {
+        "id": s.id,
+        "prompt": s.prompt,
+        "scenario_id": s.scenario_id,
+        "language": s.language,
+        "frequency": s.frequency,
+        "weekday": s.weekday,
+        "enabled": bool(s.enabled),
+        "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
+        "last_run_at": s.last_run_at.isoformat() if s.last_run_at else None,
+        "last_run_id": s.last_run_id,
+        "created_by": s.created_by,
+        "created_at": s.created_at.isoformat() if s.created_at else None,
+    }
+
+
+@app.get("/schedules")
+def list_schedules(user=Depends(current_user)) -> dict:
+    rows = db.list_schedules(user.org_id)
+    return {"schedules": [_schedule_out(s) for s in rows]}
+
+
+@app.post("/schedules", status_code=status.HTTP_201_CREATED)
+def create_schedule(body: ScheduleCreate, user=Depends(current_user)) -> dict:
+    from . import scheduler
+
+    if body.scenario_id:
+        try:
+            resolve_scenario_id(body.scenario_id, None)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    nxt = scheduler.next_run_at(
+        body.frequency, body.weekday, datetime.now(timezone.utc)
+    )
+    row = db.create_schedule(
+        org_id=user.org_id,
+        prompt=body.prompt,
+        scenario_id=body.scenario_id,
+        language=body.language,
+        frequency=body.frequency,
+        weekday=body.weekday if body.frequency == "weekly" else None,
+        next_run_at=nxt,
+        created_by=f"{user.name} <{user.email}>",
+    )
+    return _schedule_out(row)
+
+
+@app.patch("/schedules/{schedule_id}")
+def patch_schedule(
+    schedule_id: str, body: SchedulePatch, user=Depends(current_user)
+) -> dict:
+    fields = body.model_dump(exclude_unset=True)
+    if "weekday" in fields and fields.get("frequency") != "weekly":
+        fields["weekday"] = None
+    row = db.update_schedule(schedule_id, user.org_id, **fields)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Unknown schedule")
+    return _schedule_out(row)
+
+
+@app.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_schedule(schedule_id: str, user=Depends(current_user)) -> Response:
+    if not db.delete_schedule(schedule_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown schedule")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/schedules/{schedule_id}/run-now")
+async def run_schedule_now(schedule_id: str, user=Depends(current_user)) -> dict:
+    """Trigger one occurrence immediately (still governed by HITL)."""
+    from . import scheduler
+
+    row = db.get_schedule(schedule_id, user.org_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Unknown schedule")
+    run_id = await scheduler.run_scheduled_mission(row)
+    if run_id is None:
+        raise HTTPException(status_code=502, detail="Mission planifiée impossible")
+    return {"run_id": run_id}

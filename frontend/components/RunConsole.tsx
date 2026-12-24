@@ -34,6 +34,7 @@ import AuthScreen from "./Auth";
 import MissionsPanel from "./Missions";
 import DocumentsPanel from "./DocumentsPanel";
 import ConnectorsPanel from "./ConnectorsPanel";
+import SchedulesPanel from "./SchedulesPanel";
 import {
   ClarifyBlock,
   DeliverableBlock,
@@ -627,6 +628,9 @@ function Shell() {
 
           {/* Lot 04 — point 4: connecteurs OAuth (mock en démo) */}
           <ConnectorsPanel refreshKey={docRefresh} />
+
+          {/* Lot 04 — point 5: missions récurrentes planifiées */}
+          <SchedulesPanel refreshKey={docRefresh} />
 
           <div className="prompt-bar">
             <select

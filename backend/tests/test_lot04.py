@@ -308,3 +308,85 @@ def test_connector_read_and_write_flow():
     )
     assert "EXÉCUTÉ" in write["payload"]["summary"]
     assert "simulation" in write["payload"]["summary"].lower()
+
+
+# ---------------------------------------------------------------------------
+# Point 5 — scheduled / background missions
+# ---------------------------------------------------------------------------
+
+
+def test_schedule_crud_patch_and_run_now():
+    client, _ = register_client()
+    r = client.post(
+        "/schedules",
+        json={
+            "prompt": "rapport hebdo",
+            "scenario_id": "nominal_check",
+            "frequency": "daily",
+            "language": "fr",
+        },
+    )
+    assert r.status_code == 201, r.text
+    s = r.json()
+    assert s["enabled"] is True and s["next_run_at"]
+
+    p = client.patch(f"/schedules/{s['id']}", json={"enabled": False})
+    assert p.status_code == 200 and p.json()["enabled"] is False
+    client.patch(f"/schedules/{s['id']}", json={"enabled": True})
+
+    # run-now executes a real governed mission immediately.
+    rr = client.post(f"/schedules/{s['id']}/run-now")
+    assert rr.status_code == 200, rr.text
+    run_id = rr.json()["run_id"]
+    missions = client.get("/missions").json()["missions"]
+    assert any(m["run_id"] == run_id and m["status"] == "done" for m in missions)
+    sched = next(x for x in client.get("/schedules").json()["schedules"] if x["id"] == s["id"])
+    assert sched["last_run_id"] == run_id and sched["last_run_at"]
+
+    other, _ = register_client()
+    assert other.delete(f"/schedules/{s['id']}").status_code == 404
+    assert other.post(f"/schedules/{s['id']}/run-now").status_code == 404
+    assert client.delete(f"/schedules/{s['id']}").status_code == 204
+
+
+def test_due_schedule_fires_and_hitl_pause_is_visible():
+    """Scheduler claims a due row, runs the mission; a HITL pause becomes a
+    visible pending approval (the 'À valider' notification, point 7)."""
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+
+    from app import db, scheduler
+
+    client, _ = register_client()
+    org_id = client.get("/auth/me").json()["org_id"]
+    past = datetime.now(timezone.utc) - timedelta(minutes=5)
+    row = db.create_schedule(
+        org_id=org_id,
+        prompt="incident paiement",
+        scenario_id="payment_portal_incident",
+        language="fr",
+        frequency="daily",
+        weekday=None,
+        next_run_at=past,
+        created_by="test",
+    )
+
+    async def go() -> int:
+        n = await scheduler.run_due_schedules()
+        await asyncio.sleep(1.0)  # let the fired mission task(s) finish
+        return n
+
+    assert asyncio.run(go()) >= 1  # shared test DB may hold older due rows
+
+    sched = db.get_schedule(row.id, org_id)
+    assert sched is not None
+    nxt = sched.next_run_at
+    if nxt.tzinfo is None:  # SQLite returns naive datetimes
+        nxt = nxt.replace(tzinfo=timezone.utc)
+    assert nxt > past  # claimed forward — no double fire
+    assert sched.last_run_id
+
+    missions = client.get("/missions").json()["missions"]
+    mine = next(m for m in missions if m["run_id"] == sched.last_run_id)
+    assert mine["status"] == "awaiting_approval"
+    assert mine["approval"] and mine["approval"]["approval_id"]  # À valider inbox
