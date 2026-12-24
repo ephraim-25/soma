@@ -31,9 +31,30 @@ from app import db  # noqa: E402
 from app.db import Organization, User, db_session  # noqa: E402
 from app.security import hash_password  # noqa: E402
 
+_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
+def _load_dotenv() -> None:
+    """Charge backend/.env (gitignored) pour les clés absentes de l'env.
+
+    Permet `python scripts/seed_demo.py` sans exporter les variables à la
+    main. Les vraies variables d'environnement restent prioritaires.
+    """
+    if not _ENV_FILE.exists():
+        return
+    for line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
 
 def seed(env: dict[str, str] | None = None) -> dict:
     """Upsert the demo org + accounts. Returns a summary (no secrets)."""
+    _load_dotenv()
     e = env if env is not None else os.environ
     org_name = (e.get("DEMO_ORG_NAME") or "SOMA — Organisation Démo").strip()
     slug = (e.get("DEMO_ORG_SLUG") or "soma-demo").strip() or "soma-demo"
