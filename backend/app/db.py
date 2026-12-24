@@ -380,6 +380,21 @@ def run_belongs_to_org(run_id: str, org_id: str) -> bool:
         return row is not None and row.org_id == org_id
 
 
+def list_missions(org_id: str, limit: int = 50) -> list[Mission]:
+    """Recent missions of an organisation, newest first (lot 04 workspace)."""
+    with db_session() as s:
+        rows = (
+            s.query(Mission)
+            .filter(Mission.org_id == org_id)
+            .order_by(Mission.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        for r in rows:
+            s.expunge(r)
+        return rows
+
+
 def add_org_cost(org_id: str, cost_usd: float) -> None:
     if cost_usd <= 0:
         return

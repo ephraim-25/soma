@@ -436,3 +436,72 @@ def audit_verify(run_id: str, user=Depends(current_user)) -> AuditVerifyOut:
     entries = db.get_audit_entries(run_id, user.org_id)
     result = verify_chain(entries)
     return AuditVerifyOut(run_id=run_id, **result)
+
+
+# ---------------------------------------------------------------------------
+# Workspace missions (lot 04 — point 1): durable mission list + resume.
+# ---------------------------------------------------------------------------
+
+
+def _mission_summary(m: "db.Mission") -> dict:
+    payload = m.payload or {}
+    steps = payload.get("steps", [])
+    done = sum(1 for s in steps if s.get("status") == "done")
+    pending = payload.get("pending") or {}
+    approval = None
+    if m.status == "awaiting_approval" and payload.get("approval_id"):
+        approval = {
+            "approval_id": payload["approval_id"],
+            "kind": pending.get("kind"),
+            "step_id": pending.get("step_id"),
+            "action_summary": pending.get("action_summary", ""),
+            "risk_level": pending.get("risk_level"),
+            "expires_at": payload.get("approval_expires_at"),
+        }
+    return {
+        "run_id": m.run_id,
+        "prompt": m.prompt,
+        "scenario_id": m.scenario_id,
+        "status": m.status,
+        "steps_done": done,
+        "steps_total": len(steps),
+        "approval": approval,
+        "created_at": m.created_at.isoformat() if m.created_at else None,
+        "updated_at": m.updated_at.isoformat() if m.updated_at else None,
+    }
+
+
+@app.get("/missions")
+def list_missions(
+    limit: int = 50, user=Depends(current_user)
+) -> dict:
+    """List the caller's organisation missions, newest first (lot 04)."""
+    rows = db.list_missions(user.org_id, limit=max(1, min(limit, 200)))
+    return {"missions": [_mission_summary(m) for m in rows]}
+
+
+@app.get("/missions/{run_id}")
+def mission_detail(run_id: str, user=Depends(current_user)) -> dict:
+    """Full persisted state of one mission (org-scoped)."""
+    if not db.run_belongs_to_org(run_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown run")
+    mission = db.load_mission(run_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Unknown run")
+    p = mission.payload or {}
+    return {
+        "run_id": mission.run_id,
+        "prompt": mission.prompt,
+        "scenario_id": mission.scenario_id,
+        "language": p.get("language", "fr"),
+        "status": mission.status,
+        "created_at": mission.created_at.isoformat() if mission.created_at else None,
+        "steps": p.get("steps", []),
+        "pending": p.get("pending"),
+        "approval_id": p.get("approval_id"),
+        "approval_expires_at": p.get("approval_expires_at"),
+        "decision": p.get("decision"),
+        "decision_comment": p.get("decision_comment"),
+        "rejected": p.get("rejected", False),
+        "plan_version": p.get("plan_version", 1),
+    }

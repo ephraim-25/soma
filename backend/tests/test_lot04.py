@@ -1,0 +1,114 @@
+"""Lot 04 — point 1: workspace mission list + resume after page reload.
+
+Run from backend/:  python -m pytest tests/test_lot04.py -v
+"""
+
+import json
+import uuid
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def register_client() -> tuple[TestClient, str]:
+    """Register a fresh org admin; return (client, email)."""
+    client = TestClient(app)
+    email = f"ws-{uuid.uuid4().hex[:10]}@test.dev"
+    r = client.post(
+        "/auth/register",
+        json={
+            "org_name": f"WS-{uuid.uuid4().hex[:6]}",
+            "name": "WS User",
+            "email": email,
+            "password": "workspace-pass-1",
+        },
+    )
+    assert r.status_code == 201, r.text
+    return client, email
+
+
+def login_client(email: str) -> TestClient:
+    client = TestClient(app)
+    r = client.post("/auth/login", json={"email": email, "password": "workspace-pass-1"})
+    assert r.status_code == 200, r.text
+    return client
+
+
+def post_sse(client: TestClient, path: str, body: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+    with client.stream("POST", path, json=body) as res:
+        status = res.status_code
+        text = "".join(res.iter_text())
+    events = []
+    for frame in text.strip().split("\n\n"):
+        dl = [ln[5:].strip() for ln in frame.splitlines() if ln.startswith("data:")]
+        if dl:
+            events.append(json.loads("\n".join(dl)))
+    return status, events
+
+
+def test_missions_listed_with_status():
+    client, _ = register_client()
+    _, events = post_sse(
+        client, "/run",
+        {"prompt": "santé", "scenario_id": "nominal_check", "language": "fr"},
+    )
+    run_id = events[0]["run_id"]
+
+    missions = client.get("/missions").json()["missions"]
+    mine = next(m for m in missions if m["run_id"] == run_id)
+    assert mine["status"] == "done"
+    assert mine["steps_done"] == mine["steps_total"] == 3
+    assert mine["approval"] is None
+
+
+def test_resume_after_page_close_via_new_session():
+    client, email = register_client()
+    _, events = post_sse(
+        client, "/run",
+        {"prompt": "incident", "scenario_id": "payment_portal_incident", "language": "fr"},
+    )
+    run_id = events[0]["run_id"]
+    hitl = next(e for e in events if e["type"] == "hitl_required")
+    approval_id = hitl["payload"]["approval_id"]
+
+    # Simulate closing the page: brand-new client, fresh login.
+    client2 = login_client(email)
+    missions = client2.get("/missions").json()["missions"]
+    paused = next(m for m in missions if m["run_id"] == run_id)
+    assert paused["status"] == "awaiting_approval"
+    assert paused["approval"]["approval_id"] == approval_id
+    assert paused["approval"]["action_summary"]
+
+    # Resume works from the new session.
+    status, ev2 = post_sse(
+        client2, "/approve", {"approval_id": approval_id, "approved": True}
+    )
+    assert status == 200
+    assert any(e["type"] == "final_answer" for e in ev2)
+
+    # Detail endpoint exposes persisted steps.
+    detail = client2.get(f"/missions/{run_id}").json()
+    assert detail["status"] == "done"
+    assert len(detail["steps"]) == 5
+
+
+def test_missions_isolated_per_org():
+    a, _ = register_client()
+    b, _ = register_client()
+    _, events = post_sse(
+        a, "/run",
+        {"prompt": "santé", "scenario_id": "nominal_check", "language": "fr"},
+    )
+    run_id = events[0]["run_id"]
+
+    b_ids = {m["run_id"] for m in b.get("/missions").json()["missions"]}
+    assert run_id not in b_ids
+    assert b.get(f"/missions/{run_id}").status_code == 404
+
+
+def test_mission_detail_requires_auth():
+    anon = TestClient(app)
+    assert anon.get("/missions").status_code == 401
+    assert anon.get("/missions/abc").status_code == 401

@@ -204,3 +204,80 @@ export async function logout(): Promise<void> {
     /* best effort */
   }
 }
+
+// ---------------------------------------------------------------------------
+// Workspace missions (lot 04 — point 1)
+// ---------------------------------------------------------------------------
+
+export type MissionApproval = {
+  approval_id: string;
+  kind: string | null;
+  step_id: string | null;
+  action_summary: string;
+  risk_level: string | null;
+  expires_at: string | null;
+};
+
+export type MissionSummary = {
+  run_id: string;
+  prompt: string;
+  scenario_id: string;
+  status: "running" | "awaiting_approval" | "done" | string;
+  steps_done: number;
+  steps_total: number;
+  approval: MissionApproval | null;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type MissionStep = {
+  step_id: string;
+  status: string;
+  defn: {
+    step_id: string;
+    agent: string;
+    tool: string;
+    title: string;
+    risk_level: string;
+    depends_on: string[];
+    params: Record<string, unknown>;
+  };
+};
+
+export type MissionDetail = {
+  run_id: string;
+  prompt: string;
+  scenario_id: string;
+  language: string;
+  status: string;
+  created_at: string | null;
+  steps: MissionStep[];
+  pending: Record<string, unknown> | null;
+  approval_id: string | null;
+  approval_expires_at: string | null;
+  decision: string | null;
+  decision_comment: string | null;
+  rejected: boolean;
+  plan_version: number;
+};
+
+export async function listMissions(): Promise<MissionSummary[]> {
+  try {
+    const res = await fetch(`${API_URL}/missions?limit=50`, FETCH_OPTS);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { missions: MissionSummary[] };
+    return json.missions ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getMission(runId: string): Promise<MissionDetail | null> {
+  try {
+    const res = await fetch(`${API_URL}/missions/${runId}`, FETCH_OPTS);
+    if (!res.ok) return null;
+    return (await res.json()) as MissionDetail;
+  } catch {
+    return null;
+  }
+}

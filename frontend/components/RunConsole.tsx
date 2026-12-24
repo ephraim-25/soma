@@ -6,10 +6,12 @@ import {
   approveRun,
   checkHealth,
   getMe,
+  listMissions,
   listScenarios,
   logout,
   startRun,
   type AuthUser,
+  type MissionSummary,
 } from "@/lib/api";
 import { I18nProvider, SCENARIO_I18N, useI18n, type Lang } from "@/lib/i18n";
 import type {
@@ -28,6 +30,7 @@ import type {
   ToolResultEvent,
 } from "@/lib/types";
 import AuthScreen from "./Auth";
+import MissionsPanel from "./Missions";
 import {
   ClarifyBlock,
   FinalBlock,
@@ -89,6 +92,8 @@ function Shell() {
     prompt: string;
     scenarioId: string;
   } | null>(null);
+  // Lot 04: durable workspace — mission list survives page reloads.
+  const [missions, setMissions] = useState<MissionSummary[]>([]);
 
   const idRef = useRef(0);
   const nextId = () => ++idRef.current;
@@ -142,7 +147,15 @@ function Shell() {
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  /* Refresh the durable mission list (lot 04) on auth + after each run. */
+  const refreshMissions = useCallback(() => {
+    listMissions().then(setMissions);
   }, []);
+  useEffect(() => {
+    if (user) refreshMissions();
+  }, [user, status, refreshMissions]);
 
   /* Reset plan edits when the scenario changes. */
   useEffect(() => {
@@ -390,6 +403,34 @@ function Shell() {
     }
   };
 
+  /* Approve/reject straight from the missions list (lot 04 resume). */
+  const submitApproval = async (approvalId: string, approved: boolean) => {
+    setError(null);
+    setStatus("running");
+    try {
+      await approveRun(
+        {
+          approval_id: approvalId,
+          approved,
+          comment: null,
+          modified_plan: null,
+          action_params: null,
+        },
+        handleEvent,
+      );
+      setStatus((s) => (s === "running" ? "idle" : s));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null);
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : "Erreur inattendue");
+      setStatus("awaiting");
+    } finally {
+      refreshMissions();
+    }
+  };
+
   const signOut = async () => {
     await logout();
     setUser(null);
@@ -540,6 +581,14 @@ function Shell() {
           </header>
 
           {error && <div className="error-banner">{error}</div>}
+
+          {/* Lot 04 — workspace: durable missions, resumable after reload */}
+          <MissionsPanel
+            missions={missions}
+            busy={busy}
+            onApprove={(id) => void submitApproval(id, true)}
+            onReject={(id) => void submitApproval(id, false)}
+          />
 
           <div className="prompt-bar">
             <select
