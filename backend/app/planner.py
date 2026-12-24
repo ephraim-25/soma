@@ -163,6 +163,7 @@ async def plan_request(
     language: str = "fr",
     history: list[ChatMessage] | None = None,
     parent_prompt: str | None = None,
+    memory: str = "",
     usage: Usage | None = None,
 ) -> PlanOutcome:
     """Ask the LLM to plan the request. Returns a validated PlanOutcome."""
@@ -174,6 +175,8 @@ async def plan_request(
     )
 
     context_bits: list[str] = []
+    if memory:
+        context_bits.append(memory)
     if parent_prompt:
         context_bits.append(f"Previous mission context: {_sanitize_untrusted(parent_prompt[:500])}")
     if history:

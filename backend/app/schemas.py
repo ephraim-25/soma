@@ -304,6 +304,20 @@ class SchedulePatch(BaseModel):
     enabled: bool | None = None
 
 
+class MemoryCreate(BaseModel):
+    """Company memory entry (lot 04 — point 6)."""
+
+    category: str = "preference"  # procedure | contact | preference
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(default="", max_length=8000)
+
+
+class MemoryPatch(BaseModel):
+    category: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    content: str | None = Field(default=None, max_length=8000)
+
+
 UserRole = Literal["admin", "manager", "employee"]
 _APPROVER_ROLES = ("admin", "manager")
 

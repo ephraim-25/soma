@@ -66,6 +66,7 @@ async def _build_session(schedule: Any) -> RunSession | None:
             outcome: PlanOutcome = await plan_request(
                 prompt=schedule.prompt,
                 language=schedule.language or "fr",
+                memory=await asyncio.to_thread(db.memory_context, schedule.org_id),
             )
         except (PlanRejected, Exception) as exc:  # noqa: BLE001
             log.warning("schedule %s: planner failed: %s", schedule.id, exc)

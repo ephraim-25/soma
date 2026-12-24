@@ -51,6 +51,8 @@ from .schemas import (
     DeliverablePayload,
     LoginRequest,
     MemberCreateRequest,
+    MemoryCreate,
+    MemoryPatch,
     RegisterRequest,
     RunRequest,
     ScheduleCreate,
@@ -333,12 +335,15 @@ async def run(
                     f"organisation (${cap:.2f}) — contactez un administrateur",
                 )
         # Free-form request -> LLM planner (mock in demo, Claude if configured).
+        # Company memory (lot 04 — point 6) is injected as trusted context.
+        memory_ctx = await asyncio.to_thread(db.memory_context, user.org_id)
         try:
             outcome = await plan_request(
                 prompt=body.prompt,
                 language=body.language,
                 history=body.history,
                 parent_prompt=parent_prompt,
+                memory=memory_ctx,
                 usage=llm_usage,
             )
         except PlanRejected as exc:
@@ -880,3 +885,65 @@ async def run_schedule_now(schedule_id: str, user=Depends(current_user)) -> dict
     if run_id is None:
         raise HTTPException(status_code=502, detail="Mission planifiée impossible")
     return {"run_id": run_id}
+
+
+# ---------------------------------------------------------------------------
+# Company memory (lot 04 — point 6): procedures, contacts, preferences
+# ---------------------------------------------------------------------------
+
+
+def _memory_out(m) -> dict:
+    return {
+        "id": m.id,
+        "category": m.category,
+        "title": m.title,
+        "content": m.content,
+        "created_by": m.created_by,
+        "created_at": m.created_at.isoformat() if m.created_at else None,
+        "updated_at": m.updated_at.isoformat() if m.updated_at else None,
+    }
+
+
+def _check_memory_category(cat: str) -> str:
+    if cat not in db.MEMORY_CATEGORIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Catégorie invalide — attendu : {', '.join(db.MEMORY_CATEGORIES)}",
+        )
+    return cat
+
+
+@app.get("/memory")
+def list_memory(category: str | None = None, user=Depends(current_user)) -> dict:
+    if category:
+        category = _check_memory_category(category)
+    rows = db.list_memory(user.org_id, category=category)
+    return {"memory": [_memory_out(m) for m in rows]}
+
+
+@app.post("/memory", status_code=status.HTTP_201_CREATED)
+def create_memory(body: MemoryCreate, user=Depends(current_user)) -> dict:
+    cat = _check_memory_category(body.category)
+    row = db.create_memory(
+        org_id=user.org_id, category=cat, title=body.title.strip(),
+        content=body.content, created_by=f"{user.name} <{user.email}>",
+    )
+    return _memory_out(row)
+
+
+@app.patch("/memory/{memory_id}")
+def patch_memory(memory_id: str, body: MemoryPatch, user=Depends(current_user)) -> dict:
+    fields = body.model_dump(exclude_unset=True)
+    if "category" in fields and fields["category"] is not None:
+        fields["category"] = _check_memory_category(fields["category"])
+    row = db.update_memory(memory_id, user.org_id, **fields)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Unknown memory entry")
+    return _memory_out(row)
+
+
+@app.delete("/memory/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_memory(memory_id: str, user=Depends(current_user)) -> Response:
+    if not db.delete_memory(memory_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown memory entry")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

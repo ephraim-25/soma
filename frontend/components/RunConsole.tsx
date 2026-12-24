@@ -35,6 +35,7 @@ import MissionsPanel from "./Missions";
 import DocumentsPanel from "./DocumentsPanel";
 import ConnectorsPanel from "./ConnectorsPanel";
 import SchedulesPanel from "./SchedulesPanel";
+import MemoryPanel from "./MemoryPanel";
 import {
   ClarifyBlock,
   DeliverableBlock,
@@ -631,6 +632,9 @@ function Shell() {
 
           {/* Lot 04 — point 5: missions récurrentes planifiées */}
           <SchedulesPanel refreshKey={docRefresh} />
+
+          {/* Lot 04 — point 6: mémoire d'entreprise */}
+          <MemoryPanel refreshKey={docRefresh} />
 
           <div className="prompt-bar">
             <select

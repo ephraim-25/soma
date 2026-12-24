@@ -504,3 +504,61 @@ export async function runScheduleNow(id: string): Promise<string> {
   const json = (await res.json()) as { run_id: string };
   return json.run_id;
 }
+
+// ---------------------------------------------------------------------------
+// Company memory (lot 04 — point 6)
+// ---------------------------------------------------------------------------
+
+export type MemoryEntry = {
+  id: string;
+  category: "procedure" | "contact" | "preference" | string;
+  title: string;
+  content: string;
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export async function listMemory(): Promise<MemoryEntry[]> {
+  try {
+    const res = await fetch(`${API_URL}/memory`, FETCH_OPTS);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { memory: MemoryEntry[] };
+    return json.memory ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createMemory(body: {
+  category: string;
+  title: string;
+  content: string;
+}): Promise<MemoryEntry> {
+  const res = await fetch(`${API_URL}/memory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    ...FETCH_OPTS,
+  });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  return (await res.json()) as MemoryEntry;
+}
+
+export async function updateMemory(
+  id: string,
+  fields: Partial<Pick<MemoryEntry, "category" | "title" | "content">>,
+): Promise<MemoryEntry> {
+  const res = await fetch(`${API_URL}/memory/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(fields),
+    ...FETCH_OPTS,
+  });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  return (await res.json()) as MemoryEntry;
+}
+
+export async function deleteMemory(id: string): Promise<void> {
+  await fetch(`${API_URL}/memory/${id}`, { method: "DELETE", ...FETCH_OPTS });
+}

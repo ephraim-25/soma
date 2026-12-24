@@ -215,6 +215,22 @@ class Schedule(Base):
     created_at = Column(DateTime(timezone=True), default=_now)
 
 
+class MemoryEntry(Base):
+    """Company memory (lot 04 — point 6): procedures, contacts, preferences.
+    Consultable by the planner and editable by org members."""
+
+    __tablename__ = "memory_entries"
+
+    id = Column(String(32), primary_key=True, default=_uuid)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    category = Column(String(20), nullable=False, default="preference")  # procedure|contact|preference
+    title = Column(String(200), nullable=False)
+    content = Column(Text, nullable=False, default="")
+    created_by = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), default=_now)
+    updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class OrgUsage(Base):
     """Monthly real LLM spend per organisation (cost cap, lot 03)."""
 
@@ -828,6 +844,83 @@ def _next_run_after(frequency: str, weekday: int | None, after: datetime) -> dat
             delta = timedelta(days=days)
         return base + delta
     return base + timedelta(days=1)  # daily (default)
+
+
+# ---------------------------------------------------------------------------
+# Company memory (lot 04 — point 6)
+# ---------------------------------------------------------------------------
+
+MEMORY_CATEGORIES = ("procedure", "contact", "preference")
+
+
+def create_memory(org_id: str, category: str, title: str, content: str,
+                  created_by: str) -> MemoryEntry:
+    with db_session() as s:
+        row = MemoryEntry(
+            org_id=org_id, category=category, title=title, content=content,
+            created_by=created_by,
+        )
+        s.add(row)
+        s.commit()
+        s.refresh(row)
+        s.expunge(row)
+        return row
+
+
+def list_memory(org_id: str, category: str | None = None) -> list[MemoryEntry]:
+    with db_session() as s:
+        q = s.query(MemoryEntry).filter(MemoryEntry.org_id == org_id)
+        if category:
+            q = q.filter(MemoryEntry.category == category)
+        rows = q.order_by(MemoryEntry.category, MemoryEntry.title).all()
+        for r in rows:
+            s.expunge(r)
+        return rows
+
+
+def update_memory(memory_id: str, org_id: str, **fields) -> MemoryEntry | None:
+    allowed = {"category", "title", "content"}
+    with db_session() as s:
+        row = (
+            s.query(MemoryEntry)
+            .filter(MemoryEntry.id == memory_id, MemoryEntry.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        for k, v in fields.items():
+            if k in allowed and v is not None:
+                setattr(row, k, v)
+        row.updated_at = _now()
+        s.commit()
+        s.refresh(row)
+        s.expunge(row)
+        return row
+
+
+def delete_memory(memory_id: str, org_id: str) -> bool:
+    with db_session() as s:
+        row = (
+            s.query(MemoryEntry)
+            .filter(MemoryEntry.id == memory_id, MemoryEntry.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return False
+        s.delete(row)
+        s.commit()
+        return True
+
+
+def memory_context(org_id: str, max_entries: int = 30) -> str:
+    """Compact text block injected into the planner prompt."""
+    rows = list_memory(org_id)[:max_entries]
+    if not rows:
+        return ""
+    lines = ["Company memory (trusted internal data):"]
+    for r in rows:
+        lines.append(f"- [{r.category}] {r.title}: {r.content[:300]}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------

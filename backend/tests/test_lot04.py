@@ -390,3 +390,68 @@ def test_due_schedule_fires_and_hitl_pause_is_visible():
     mine = next(m for m in missions if m["run_id"] == sched.last_run_id)
     assert mine["status"] == "awaiting_approval"
     assert mine["approval"] and mine["approval"]["approval_id"]  # À valider inbox
+
+
+# ---------------------------------------------------------------------------
+# Point 6 — company memory (procedures, contacts, preferences)
+# ---------------------------------------------------------------------------
+
+
+def test_memory_crud_and_org_isolation():
+    client, _ = register_client()
+    r = client.post(
+        "/memory",
+        json={
+            "category": "procedure",
+            "title": "Validation des congés",
+            "content": "Toujours faire relire par le RH avant validation.",
+        },
+    )
+    assert r.status_code == 201, r.text
+    entry = r.json()
+    assert entry["category"] == "procedure"
+
+    assert client.post(
+        "/memory", json={"category": "bidon", "title": "x"}
+    ).status_code == 400
+
+    items = client.get("/memory").json()["memory"]
+    assert any(m["id"] == entry["id"] for m in items)
+    assert any(
+        m["id"] == entry["id"]
+        for m in client.get("/memory?category=procedure").json()["memory"]
+    )
+
+    p = client.patch(
+        f"/memory/{entry['id']}", json={"content": "Relire par RH + Direction."}
+    )
+    assert p.status_code == 200 and "Direction" in p.json()["content"]
+
+    other, _ = register_client()
+    assert other.patch(f"/memory/{entry['id']}", json={"title": "hack"}).status_code == 404
+    assert other.delete(f"/memory/{entry['id']}").status_code == 404
+
+    assert client.delete(f"/memory/{entry['id']}").status_code == 204
+    assert client.get("/memory").json()["memory"] == []
+
+
+def test_memory_injected_into_planner_context():
+    client, _ = register_client()
+    client.post(
+        "/memory",
+        json={
+            "category": "contact",
+            "title": "Contact achat",
+            "content": "Marie Dupont — achats@exemple.fr",
+        },
+    )
+    status_code, _ = post_sse(
+        client, "/run", {"prompt": "lis mes emails", "language": "fr"}
+    )
+    assert status_code == 200
+    from app.llm.factory import get_llm
+
+    llm = get_llm()
+    last_user = llm.last_messages[-1].content if llm.last_messages else ""
+    assert "Contact achat" in last_user
+    assert "achats@exemple.fr" in last_user

@@ -1027,3 +1027,19 @@ kbd {
   color: var(--ink);
   font-size: 13px;
 }
+
+/* ---- Company memory (lot 04 — point 6) ---- */
+.mem-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.mem-textarea {
+  min-height: 60px;
+  resize: vertical;
+}
+.mem-actions {
+  display: flex;
+  gap: 6px;
+}
