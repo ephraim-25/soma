@@ -22,6 +22,69 @@ CONF_MID = "Sources partielles : une seule métrique disponible, historique limi
 CONF_LOW = "Données contradictoires et historique d'incident récent : faible fiabilité."
 
 
+# Résultats démo propres à chaque scénario : (résumé, preuves).
+_DEMO_TEXT: dict[str, dict[str, tuple[str, list[str]]]] = {
+    "log_search": {
+        "refund_cap_approval": (
+            "Litige #4821 retrouvé : facture de 4 800 AED contestée pour double facturation.",
+            ["ticket:4821", "invoice:4800AED"],
+        ),
+        "incident_comms_guard": (
+            "Erreurs récentes relevées sur le service : pic de délais d'attente depuis 30 min.",
+            ["logs:service", "window:30min"],
+        ),
+        "supplier_iban_fraud": (
+            "Facture fournisseur de 18 600 AED retrouvée ; RIB différent de celui des 12 derniers paiements.",
+            ["invoice:18600AED", "history:12 payments", "iban:changed"],
+        ),
+    },
+    "guard_check": {
+        "refund_cap_approval": (
+            "SOMA-GUARD : 4 800 AED dépasse le plafond autonome de 1 000 AED, validation humaine obligatoire.",
+            ["policy:REFUND-CAP", "amount:4800AED"],
+        ),
+        "incident_comms_guard": (
+            "SOMA-GUARD : message de statut conforme, aucune donnée sensible.",
+            ["policy:EXTERNAL-COMMS", "pii:none"],
+        ),
+        "exec_brief_memory": (
+            "SOMA-GUARD : note de direction conforme, aucune donnée personnelle.",
+            ["policy:REPORT-NO-PII", "pii:none"],
+        ),
+    },
+    "exec_summary": {
+        "exec_brief_memory": (
+            "Note de direction rédigée à partir des documents joints et de la mémoire d'entreprise.",
+            ["source:documents", "source:memory"],
+        ),
+    },
+    "notify_incident_owner": {
+        "refund_cap_approval": ("Responsable litiges notifié (simulation) avec le dossier #4821.", ["ack:simulated"]),
+        "supplier_iban_fraud": ("Responsable financier alerté (simulation) : paiement à ne pas émettre.", ["ack:simulated"]),
+    },
+    "draft_postmortem": {
+        "refund_cap_approval": ("Note de litige préliminaire rédigée.", ["case:4821"]),
+        "supplier_iban_fraud": (
+            "Note d'incident rédigée : confirmer le RIB avec le fournisseur par un numéro déjà connu.",
+            ["iban:changed", "action:callback"],
+        ),
+    },
+}
+
+
+def _demo_result(tool: str, scenario_id: str) -> ToolResult | None:
+    text = _DEMO_TEXT.get(tool, {}).get(scenario_id)
+    if text is None:
+        return None
+    return ToolResult(
+        summary=text[0],
+        confidence_score=0.92,
+        confidence_rationale=CONF_HIGH,
+        rationale="Résultat de démonstration (mode mock).",
+        evidence=list(text[1]),
+    )
+
+
 class RepoScanTool(Tool):
     name = "repo_scan"
     description = "Inventory the target repository: files, services, entrypoints."
@@ -43,6 +106,8 @@ class LogSearchTool(Tool):
     description = "Search service logs for error spikes and correlations."
 
     async def run(self, scenario_id: str = "", **_: Any) -> ToolResult:
+        if demo := _demo_result("log_search", scenario_id):
+            return demo
         await asyncio.sleep(0.05)
         return ToolResult(
             summary=(
@@ -115,6 +180,26 @@ class GuardCheckTool(Tool):
     description = "SOMA-GUARD: check an action/payload against security policies."
 
     async def run(self, scenario_id: str = "", **params: Any) -> ToolResult:
+        if demo := _demo_result("guard_check", scenario_id):
+            return demo
+        if scenario_id == "supplier_iban_fraud":
+            return ToolResult(
+                summary=(
+                    "BLOQUÉ par SOMA-GUARD : coordonnées bancaires modifiées sur une facture "
+                    "de 18 600 AED, fraude au RIB possible. Aucun paiement émis."
+                ),
+                confidence_score=0.35,
+                confidence_rationale=CONF_LOW,
+                rationale="RIB absent de l'historique du fournisseur.",
+                evidence=["iban:changed", "policy:PAYMENT-VERIFY"],
+                guard=GuardCheckResult(
+                    result="block",
+                    findings=["RIB différent de l'historique, non confirmé par le fournisseur"],
+                    policies=["PAYMENT-VERIFY"],
+                ),
+                blocked=True,
+                block_reason="RIB modifié non vérifié.",
+            )
         await asyncio.sleep(0.05)
         payload = str(params.get("payload", ""))
 
@@ -296,7 +381,9 @@ class NotifyIncidentOwnerTool(Tool):
     name = "notify_incident_owner"
     description = "Notify the incident owner with a structured briefing."
 
-    async def run(self, **_: Any) -> ToolResult:
+    async def run(self, scenario_id: str = "", **_: Any) -> ToolResult:
+        if demo := _demo_result("notify_incident_owner", scenario_id):
+            return demo
         await asyncio.sleep(0.05)
         return ToolResult(
             summary="Responsable incident notifié (canal Teams) avec résumé cause/impact/actions.",
@@ -312,7 +399,9 @@ class DraftPostmortemTool(Tool):
     name = "draft_postmortem"
     description = "Draft an incident post-mortem from the audit trail."
 
-    async def run(self, **_: Any) -> ToolResult:
+    async def run(self, scenario_id: str = "", **_: Any) -> ToolResult:
+        if demo := _demo_result("draft_postmortem", scenario_id):
+            return demo
         await asyncio.sleep(0.05)
         return ToolResult(
             summary="Post-mortem préliminaire rédigé : timeline, cause racine, actions correctives.",
@@ -328,7 +417,9 @@ class ExecSummaryTool(Tool):
     name = "exec_summary"
     description = "Write an executive health summary (Arabic)."
 
-    async def run(self, **_: Any) -> ToolResult:
+    async def run(self, scenario_id: str = "", **_: Any) -> ToolResult:
+        if demo := _demo_result("exec_summary", scenario_id):
+            return demo
         await asyncio.sleep(0.05)
         return ToolResult(
             summary=(

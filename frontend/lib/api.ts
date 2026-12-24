@@ -596,3 +596,9 @@ export async function listPendingApprovals(): Promise<PendingApproval[]> {
     return [];
   }
 }
+
+/** Connecteurs simulés, mémoire et document de démonstration (admin, mode mock). */
+export async function prepareDemo(): Promise<void> {
+  const res = await fetch(`${API_URL}/demo/prepare`, { method: "POST", ...FETCH_OPTS });
+  if (!res.ok) throw new ApiError(res.status, `HTTP ${res.status}`);
+}

@@ -75,7 +75,6 @@ async def _build_session(schedule: Any) -> RunSession | None:
             from .main import _dynamic_scenario  # lazy: avoid circular import
 
             dynamic = _dynamic_scenario(outcome, schedule.prompt)
-            SCENARIOS[dynamic.id] = dynamic
             scenario_id = dynamic.id
             step_defs = list(dynamic.steps)
         else:

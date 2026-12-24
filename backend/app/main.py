@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, Up
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from . import db, documents
+from . import db, documents, demo
 from .audit import verify_chain
 from .auth import (
     clear_session_cookie,
@@ -244,6 +244,16 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.post("/demo/prepare")
+def prepare_demo(user=Depends(current_user)) -> dict:
+    """Admin + mode mock : connecteurs simulés, mémoire et document de démo."""
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Réservé à l'administrateur")
+    if get_settings().connector_mode != "mock":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Disponible en mode démo uniquement")
+    return demo.prepare(user.org_id, f"{user.name} <{user.email}>")
+
+
 @app.get("/scenarios")
 def scenarios(_: object = Depends(current_user)) -> dict:
     """List scripted business scenarios available for POST /run (F06)."""
@@ -305,7 +315,7 @@ async def run(
     parent_prompt: str | None = None
     if body.parent_run_id:
         parent = store.get(body.parent_run_id)
-        if parent is not None:
+        if parent is not None and parent.org_id == user.org_id:
             parent_prompt = parent.prompt
 
     scenario_id: str
@@ -355,7 +365,6 @@ async def run(
 
         if outcome.kind == "plan":
             dynamic = _dynamic_scenario(outcome, body.prompt)
-            SCENARIOS[dynamic.id] = dynamic
             scenario_id = dynamic.id
             step_defs = list(dynamic.steps)
         else:

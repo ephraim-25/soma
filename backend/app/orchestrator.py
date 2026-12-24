@@ -628,9 +628,9 @@ _RESERVE = {
     "ar": "اكتملت المهمة مع تحفظات: نُفِّذت {done} من {total} خطوات.",
 }
 _BLOCKED = {
-    "fr": "SOMA-GUARD a bloqué : {items}.",
-    "en": "SOMA-GUARD blocked: {items}.",
-    "ar": "حظر SOMA-GUARD: {items}.",
+    "fr": "Étapes bloquées (contrôle ou confiance insuffisante) : {items}.",
+    "en": "Blocked steps (policy check or low confidence): {items}.",
+    "ar": "خطوات محظورة (فحص السياسة أو ثقة غير كافية): {items}.",
 }
 _PLANB_DONE = {
     "fr": "Le Plan B a été exécuté.",
@@ -674,7 +674,10 @@ def _compose_answer(session: RunSession, scenario: ScenarioDef) -> tuple[str, li
     blocked = [s for s in steps if s.status == "blocked"]
     rejected = [s for s in steps if s.status == "rejected"]
     failed = [s for s in steps if s.status == "failed"]
-    sensitive_done = [s for s in done if s.defn.risk_level != "read"]
+    sensitive_done = [
+        s for s in done
+        if s.defn.tool.startswith("execute_") or s.defn.tool.endswith("_exec")
+    ]
     plan_b_done = [s for s in done if s.step_id.startswith("b")]
 
     clean = (
