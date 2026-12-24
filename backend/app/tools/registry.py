@@ -27,8 +27,10 @@ def _load_tools(mode: str) -> dict[str, Tool]:
         ConnectorWriteTool,
     )
     from .docs import DocumentReadTool
+    from .memory import MemoryReadTool
 
     tools["document_read"] = DocumentReadTool()
+    tools["memory_read"] = MemoryReadTool()
     tools["connector_read"] = ConnectorReadTool()
     tools["connector_write"] = ConnectorWriteTool()
     tools["connector_write_exec"] = ConnectorWriteExecTool()

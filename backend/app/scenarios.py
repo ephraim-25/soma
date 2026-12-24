@@ -332,11 +332,250 @@ EXEC_DIGEST_AR = ScenarioDef(
     sources=["metrics_query", "service_health_check", "guard_check", "exec_summary"],
 )
 
+REFUND_CAP_APPROVAL = ScenarioDef(
+    id="refund_cap_approval",
+    title="Litige client — remboursement au-delà du plafond",
+    description=(
+        "Un client conteste une facture de 4 800 AED, au-dessus du plafond "
+        "autonome de 1 000 AED. Diagnostic, contrôle politique SOMA-GUARD, "
+        "puis envoi de la confirmation de remboursement via connecteur — "
+        "action externe irréversible soumise au HITL."
+    ),
+    steps=[
+        StepDef(
+            "s1",
+            "SOMA-OPS",
+            "log_search",
+            "Retrouver le litige et le détail de la facture contestée",
+        ),
+        StepDef(
+            "s2",
+            "SOMA-GUARD",
+            "guard_check",
+            "Vérifier la politique remboursement (plafond 1 000 AED)",
+            risk_level="reversible",
+            depends_on=["s1"],
+            params={"payload": "refund_request_4800", "env": "production"},
+        ),
+        StepDef(
+            "s3",
+            "SOMA-SERVICE",
+            "connector_write",
+            "Envoyer la confirmation de remboursement au client (validation requise)",
+            risk_level="irreversible",
+            depends_on=["s2"],
+            params={
+                "provider": "gmail",
+                "action": "send_refund_confirmation",
+                "payload": "remboursement 4800 AED approuvé — litige #4821",
+            },
+        ),
+    ],
+    fallback_steps=[
+        StepDef(
+            "b1",
+            "SOMA-SERVICE",
+            "notify_incident_owner",
+            "Notifier le responsable litiges (Plan B)",
+        ),
+        StepDef(
+            "b2",
+            "SOMA-OPS",
+            "draft_postmortem",
+            "Rédiger la note de litige préliminaire (Plan B)",
+            depends_on=["b1"],
+        ),
+    ],
+    roi=RoiHypotheses(
+        hours_saved_total=0.8,
+        aed_per_hour=800.0,
+        ai_cost_per_task_usd=0.04,
+        baseline_mttr_minutes=240.0,
+        baseline_hours=3.0,
+    ),
+    final_answer=(
+        "Litige #4821 instruit : facture de 4 800 AED contestée, au-dessus du "
+        "plafond autonome. La politique a été vérifiée par SOMA-GUARD et la "
+        "confirmation de remboursement a été approuvée par un opérateur "
+        "humain avant envoi au client."
+    ),
+    final_answers={
+        "en": (
+            "Case #4821 reviewed: contested invoice of 4,800 AED, above the "
+            "autonomous cap. Policy verified by SOMA-GUARD and the refund "
+            "confirmation was approved by a human operator before being sent "
+            "to the customer."
+        ),
+        "ar": (
+            "تمت معالجة النزاع رقم 4821: فاتورة متنازع عليها بقيمة 4800 درهم، "
+            "فوق الحد الأقصى للتنفيذ الذاتي. تم التحقق من السياسة بواسطة "
+            "SOMA-GUARD، وتمت الموافقة البشرية على تأكيد الاسترداد قبل إرساله "
+            "إلى العميل."
+        ),
+    },
+    sources=["log_search", "guard_check", "connector_write"],
+)
+
+EXEC_BRIEF_MEMORY = ScenarioDef(
+    id="exec_brief_memory",
+    title="Note de direction — documents & mémoire d'entreprise",
+    description=(
+        "Brief hebdomadaire pour la direction : lecture des documents joints, "
+        "mémoire d'entreprise (procédures, contacts, préférences) et note "
+        "finale livrable."
+    ),
+    steps=[
+        StepDef(
+            "s1",
+            "SOMA-OPS",
+            "document_read",
+            "Lire les documents joints à la mission",
+        ),
+        StepDef(
+            "s2",
+            "SOMA-OPS",
+            "memory_read",
+            "Consulter la mémoire d'entreprise",
+            depends_on=["s1"],
+        ),
+        StepDef(
+            "s3",
+            "SOMA-GUARD",
+            "guard_check",
+            "Contrôler l'absence de PII dans la note",
+            depends_on=["s2"],
+            params={"payload": "exec_brief", "env": "report"},
+        ),
+        StepDef(
+            "s4",
+            "SOMA",
+            "exec_summary",
+            "Rédiger la note de direction",
+            depends_on=["s3"],
+        ),
+    ],
+    roi=RoiHypotheses(
+        hours_saved_total=2.0,
+        aed_per_hour=800.0,
+        ai_cost_per_task_usd=0.05,
+        baseline_mttr_minutes=0.0,
+        baseline_hours=2.5,
+    ),
+    final_answer=(
+        "Note de direction prête : documents joints et mémoire d'entreprise "
+        "intégrés, contrôle PII passé par SOMA-GUARD. Le livrable Markdown "
+        "est disponible au téléchargement."
+    ),
+    final_answers={
+        "en": (
+            "Executive brief ready: attached documents and company memory "
+            "integrated, PII check passed by SOMA-GUARD. The Markdown "
+            "deliverable is available for download."
+        ),
+        "ar": (
+            "المذكرة التنفيذية جاهزة: تم دمج المستندات المرفقة وذاكرة المؤسسة، "
+            "واجتاز فحص البيانات الشخصية بواسطة SOMA-GUARD. الملف النهائي "
+            "متاح للتنزيل."
+        ),
+    },
+    sources=["document_read", "memory_read", "guard_check", "exec_summary"],
+)
+
+INCIDENT_COMMS_GUARD = ScenarioDef(
+    id="incident_comms_guard",
+    title="Incident service — communication statut validée",
+    description=(
+        "Diagnostic OPS d'un incident en cours, puis publication d'une "
+        "mise à jour de statut sur Slack via connecteur — écriture externe "
+        "irréversible soumise au HITL après contrôle SOMA-GUARD du message."
+    ),
+    steps=[
+        StepDef(
+            "s1",
+            "SOMA-SERVICE",
+            "service_health_check",
+            "Évaluer l'état courant du service incidenté",
+        ),
+        StepDef(
+            "s2",
+            "SOMA-OPS",
+            "log_search",
+            "Rechercher les erreurs récentes dans les logs",
+            depends_on=["s1"],
+        ),
+        StepDef(
+            "s3",
+            "SOMA-GUARD",
+            "guard_check",
+            "Valider le message de statut avant diffusion",
+            risk_level="reversible",
+            depends_on=["s2"],
+            params={"payload": "status_update_comms", "env": "production"},
+        ),
+        StepDef(
+            "s4",
+            "SOMA-SERVICE",
+            "connector_write",
+            "Publier la mise à jour de statut sur Slack (validation requise)",
+            risk_level="irreversible",
+            depends_on=["s3"],
+            params={
+                "provider": "slack",
+                "action": "post_status_update",
+                "payload": "Incident portail paiement — diagnostic en cours, ETA 30 min",
+            },
+        ),
+    ],
+    fallback_steps=[
+        StepDef(
+            "b1",
+            "SOMA-SERVICE",
+            "notify_incident_owner",
+            "Notifier le responsable incident (Plan B)",
+        ),
+        StepDef(
+            "b2",
+            "SOMA-OPS",
+            "draft_postmortem",
+            "Rédiger le post-mortem préliminaire (Plan B)",
+            depends_on=["b1"],
+        ),
+    ],
+    roi=RoiHypotheses(
+        hours_saved_total=0.7,
+        aed_per_hour=800.0,
+        ai_cost_per_task_usd=0.04,
+        baseline_mttr_minutes=90.0,
+        baseline_hours=1.5,
+    ),
+    final_answer=(
+        "Incident diagnostiqué : logs corrélés, message de statut validé par "
+        "SOMA-GUARD puis publié sur Slack après approbation humaine. La "
+        "communication externe n'a jamais été envoyée sans validation."
+    ),
+    final_answers={
+        "en": (
+            "Incident diagnosed: logs correlated, status message validated by "
+            "SOMA-GUARD then posted to Slack after human approval. External "
+            "communication was never sent without validation."
+        ),
+        "ar": (
+            "تم تشخيص الحادث: تم ربط السجلات، وتم التحقق من رسالة الحالة "
+            "بواسطة SOMA-GUARD ثم نشرها على Slack بعد الموافقة البشرية. لم "
+            "يتم إرسال أي تواصل خارجي دون تحقق."
+        ),
+    },
+    sources=["service_health_check", "log_search", "guard_check", "connector_write"],
+)
+
 SCENARIOS: dict[str, ScenarioDef] = {
     NOMINAL_CHECK.id: NOMINAL_CHECK,
     PAYMENT_PORTAL.id: PAYMENT_PORTAL,
     RISKY_DEPLOY_PII.id: RISKY_DEPLOY_PII,
     EXEC_DIGEST_AR.id: EXEC_DIGEST_AR,
+    REFUND_CAP_APPROVAL.id: REFUND_CAP_APPROVAL,
+    EXEC_BRIEF_MEMORY.id: EXEC_BRIEF_MEMORY,
+    INCIDENT_COMMS_GUARD.id: INCIDENT_COMMS_GUARD,
 }
 
 # Backward compatibility with the legacy `scenario` field of POST /run.
