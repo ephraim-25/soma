@@ -450,6 +450,21 @@ export const SCENARIO_I18N: Record<
     en: { title: "Weekly health digest — exec (Arabic)", description: "Executive availability summary for leadership, in Arabic." },
     ar: { title: "التقرير الأسبوعي لصحة الخدمات — للإدارة (عربي)", description: "ملخص تنفيذي لتوافر الخدمات للإدارة باللغة العربية." },
   },
+  refund_cap_approval: {
+    fr: { title: "Litige client — remboursement au-delà du plafond", description: "Facture contestée de 4 800 AED : diagnostic, contrôle politique, confirmation approuvée par un humain." },
+    en: { title: "Customer dispute — refund above the cap", description: "Contested 4,800 AED invoice: diagnosis, policy check, human-approved confirmation." },
+    ar: { title: "نزاع عميل — استرداد يتجاوز الحد الأقصى", description: "فاتورة متنازع عليها بقيمة 4800 درهم: تشخيص، تحقق من السياسة، تأكيد بموافقة بشرية." },
+  },
+  exec_brief_memory: {
+    fr: { title: "Note de direction — documents & mémoire", description: "Brief hebdomadaire : documents joints et mémoire d'entreprise intégrés, livrable Markdown." },
+    en: { title: "Executive brief — documents & memory", description: "Weekly brief: attached documents and company memory integrated, Markdown deliverable." },
+    ar: { title: "المذكرة التنفيذية — المستندات والذاكرة", description: "موجز أسبوعي: دمج المستندات المرفقة وذاكرة المؤسسة، ملف Markdown." },
+  },
+  incident_comms_guard: {
+    fr: { title: "Incident service — communication validée", description: "Diagnostic OPS puis statut publié sur Slack via connecteur, après validation humaine." },
+    en: { title: "Service incident — validated comms", description: "OPS diagnosis then status posted to Slack via connector, after human approval." },
+    ar: { title: "حادث خدمة — تواصل تم التحقق منه", description: "تشخيص OPS ثم نشر الحالة على Slack عبر الموصل، بعد الموافقة البشرية." },
+  },
 };
 
 type I18nContextValue = {

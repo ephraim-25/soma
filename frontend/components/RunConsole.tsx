@@ -659,7 +659,6 @@ function Shell() {
               title={scenarioDesc(scenarios.find((s) => s.id === scenarioId) ?? ({} as ScenarioInfo))}
             >
               <option value="__free__">{t("freeMission")}</option>
-              {scenarios.length === 0 && <option value="nominal_check">nominal_check</option>}
               {scenarios.map((s) => (
                 <option key={s.id} value={s.id}>
                   {scenarioLabel(s)}

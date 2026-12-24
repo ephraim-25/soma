@@ -127,10 +127,14 @@ export async function listScenarios(): Promise<ScenarioInfo[]> {
       cache: "no-store",
       ...FETCH_OPTS,
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      console.warn(`[soma] GET /scenarios -> HTTP ${res.status}`);
+      return [];
+    }
     const json = (await res.json()) as { scenarios: ScenarioInfo[] };
     return json.scenarios ?? [];
-  } catch {
+  } catch (err) {
+    console.warn("[soma] GET /scenarios failed:", err);
     return [];
   }
 }
