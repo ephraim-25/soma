@@ -568,6 +568,44 @@ INCIDENT_COMMS_GUARD = ScenarioDef(
     sources=["service_health_check", "log_search", "guard_check", "connector_write"],
 )
 
+SUPPLIER_IBAN_FRAUD = ScenarioDef(
+    id="supplier_iban_fraud",
+    title="Fraude au RIB — paiement fournisseur bloqué",
+    description=(
+        "Une facture de 18 600 AED arrive avec des coordonnées bancaires "
+        "modifiées. SOMA-GUARD bloque avant tout paiement, puis le Plan B "
+        "alerte le responsable et rédige la note d'incident."
+    ),
+    steps=[
+        StepDef("s1", "SOMA-OPS", "log_search", "Retrouver la facture et l'historique du fournisseur"),
+        StepDef(
+            "s2", "SOMA-OPS", "memory_read",
+            "Consulter la procédure de paiement", depends_on=["s1"],
+        ),
+        StepDef(
+            "s3", "SOMA-GUARD", "guard_check",
+            "Contrôler le RIB avant tout paiement",
+            risk_level="irreversible", depends_on=["s2"],
+            params={"payload": "supplier_invoice_18600", "env": "production"},
+        ),
+    ],
+    fallback_steps=[
+        StepDef("b1", "SOMA-SERVICE", "notify_incident_owner", "Alerter le responsable financier (Plan B)"),
+        StepDef(
+            "b2", "SOMA-OPS", "draft_postmortem",
+            "Rédiger la note d'incident fraude (Plan B)", depends_on=["b1"],
+        ),
+    ],
+    roi=RoiHypotheses(
+        hours_saved_total=1.5,
+        aed_per_hour=800.0,
+        ai_cost_per_task_usd=0.04,
+        baseline_mttr_minutes=180.0,
+        baseline_hours=2.0,
+    ),
+    sources=["log_search", "memory_read", "guard_check"],
+)
+
 SCENARIOS: dict[str, ScenarioDef] = {
     NOMINAL_CHECK.id: NOMINAL_CHECK,
     PAYMENT_PORTAL.id: PAYMENT_PORTAL,
@@ -576,6 +614,7 @@ SCENARIOS: dict[str, ScenarioDef] = {
     REFUND_CAP_APPROVAL.id: REFUND_CAP_APPROVAL,
     EXEC_BRIEF_MEMORY.id: EXEC_BRIEF_MEMORY,
     INCIDENT_COMMS_GUARD.id: INCIDENT_COMMS_GUARD,
+    SUPPLIER_IBAN_FRAUD.id: SUPPLIER_IBAN_FRAUD,
 }
 
 # Backward compatibility with the legacy `scenario` field of POST /run.

@@ -9,6 +9,7 @@ import {
   listMissions,
   listPendingApprovals,
   listScenarios,
+  prepareDemo,
   logout,
   startRun,
   type AuthUser,
@@ -113,6 +114,18 @@ function Shell() {
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
   const [docRefresh, setDocRefresh] = useState(0);
+
+  const [demoReady, setDemoReady] = useState(false);
+  const setupDemo = async () => {
+    setError(null);
+    try {
+      await prepareDemo();
+      setDemoReady(true);
+      setDocRefresh((n) => n + 1);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Erreur inattendue");
+    }
+  };
 
   const idRef = useRef(0);
   const nextId = () => ++idRef.current;
@@ -649,6 +662,12 @@ function Shell() {
 
           {/* Lot 04 — point 6: mémoire d'entreprise */}
           <MemoryPanel refreshKey={docRefresh} />
+
+          {user.role === "admin" && (
+            <button className="btn secondary" style={{ marginBottom: 8 }} onClick={setupDemo} disabled={busy}>
+              {demoReady ? `✓ ${t("demoReady")}` : t("prepareDemo")}
+            </button>
+          )}
 
           <div className="prompt-bar">
             <select

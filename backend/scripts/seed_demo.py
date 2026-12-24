@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import db  # noqa: E402
+from app import db, demo  # noqa: E402
 from app.db import Organization, User, db_session  # noqa: E402
 from app.security import hash_password  # noqa: E402
 
@@ -114,6 +114,8 @@ def seed(env: dict[str, str] | None = None) -> dict:
 
         s.commit()
         org_id = org.id
+
+    demo.prepare(org_id, admin_email)
 
     return {
         "org_id": org_id,
