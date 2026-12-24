@@ -33,6 +33,7 @@ import type {
 import AuthScreen from "./Auth";
 import MissionsPanel from "./Missions";
 import DocumentsPanel from "./DocumentsPanel";
+import ConnectorsPanel from "./ConnectorsPanel";
 import {
   ClarifyBlock,
   DeliverableBlock,
@@ -623,6 +624,9 @@ function Shell() {
               })
             }
           />
+
+          {/* Lot 04 — point 4: connecteurs OAuth (mock en démo) */}
+          <ConnectorsPanel refreshKey={docRefresh} />
 
           <div className="prompt-bar">
             <select

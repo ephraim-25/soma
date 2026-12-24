@@ -367,3 +367,56 @@ export async function downloadDeliverable(
   a.click();
   URL.revokeObjectURL(url);
 }
+
+// ---------------------------------------------------------------------------
+// Connectors (lot 04 — point 4)
+// ---------------------------------------------------------------------------
+
+export type ConnectorInfo = {
+  id: string;
+  provider?: string;
+  label: string;
+  category?: string;
+  scopes: string[];
+  status?: string;
+  mode?: string;
+  created_at?: string | null;
+};
+
+export type ConnectorsResponse = {
+  catalog: ConnectorInfo[];
+  connected: ConnectorInfo[];
+  mode: string;
+};
+
+export async function listConnectors(): Promise<ConnectorsResponse> {
+  try {
+    const res = await fetch(`${API_URL}/connectors`, FETCH_OPTS);
+    if (!res.ok) return { catalog: [], connected: [], mode: "mock" };
+    return (await res.json()) as ConnectorsResponse;
+  } catch {
+    return { catalog: [], connected: [], mode: "mock" };
+  }
+}
+
+export async function connectProvider(provider: string): Promise<ConnectorInfo> {
+  const res = await fetch(`${API_URL}/connectors/${provider}/connect`, {
+    method: "POST",
+    ...FETCH_OPTS,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const json = (await res.json()) as { detail?: string };
+      if (json.detail) detail = json.detail;
+    } catch {
+      /* non-JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return (await res.json()) as ConnectorInfo;
+}
+
+export async function disconnectProvider(id: string): Promise<void> {
+  await fetch(`${API_URL}/connectors/${id}`, { method: "DELETE", ...FETCH_OPTS });
+}

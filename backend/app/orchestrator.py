@@ -57,6 +57,8 @@ def _agent(defn: StepDef) -> AgentName:
 EXECUTE_TOOL_FOR = {
     "propose_rollback": "execute_rollback",
     "propose_rollout": "execute_rollout",
+    # Connector writes are proposals; the real send runs post-approval (lot 04).
+    "connector_write": "connector_write_exec",
 }
 
 

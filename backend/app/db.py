@@ -173,6 +173,26 @@ class Deliverable(Base):
     created_at = Column(DateTime(timezone=True), default=_now)
 
 
+class Connector(Base):
+    """OAuth connector grant (lot 04 — point 4): one row per provider
+    connection. `credentials` stays empty in mock mode; real tokens would be
+    stored encrypted when the OAuth flow is wired."""
+
+    __tablename__ = "connectors"
+
+    id = Column(String(32), primary_key=True, default=_uuid)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    provider = Column(String(40), nullable=False)
+    label = Column(String(200), nullable=False, default="")
+    scopes = Column(JSON, nullable=False, default=list)
+    status = Column(String(20), nullable=False, default="connected")
+    mode = Column(String(10), nullable=False, default="mock")
+    credentials = Column(JSON, nullable=True)
+    created_by = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), default=_now)
+    updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class OrgUsage(Base):
     """Monthly real LLM spend per organisation (cost cap, lot 03)."""
 
@@ -582,6 +602,81 @@ def get_deliverable(deliverable_id: str, org_id: str) -> Deliverable | None:
             return None
         s.expunge(row)
         return row
+
+
+# ---------------------------------------------------------------------------
+# Connectors (lot 04 — point 4)
+# ---------------------------------------------------------------------------
+
+
+def create_connector(org_id: str, provider: str, label: str, scopes: list[str],
+                     mode: str, created_by: str) -> Connector:
+    with db_session() as s:
+        row = (
+            s.query(Connector)
+            .filter(Connector.org_id == org_id, Connector.provider == provider)
+            .one_or_none()
+        )
+        if row is not None:  # reconnect = refresh the existing grant
+            row.label = label
+            row.scopes = scopes
+            row.status = "connected"
+            row.mode = mode
+            row.credentials = None
+            row.updated_at = _now()
+            s.commit()
+            s.refresh(row)
+            s.expunge(row)
+            return row
+        c = Connector(
+            org_id=org_id, provider=provider, label=label, scopes=scopes,
+            mode=mode, created_by=created_by,
+        )
+        s.add(c)
+        s.commit()
+        s.refresh(c)
+        s.expunge(c)
+        return c
+
+
+def list_connectors(org_id: str) -> list[Connector]:
+    with db_session() as s:
+        rows = (
+            s.query(Connector)
+            .filter(Connector.org_id == org_id)
+            .order_by(Connector.created_at.desc())
+            .all()
+        )
+        for r in rows:
+            s.expunge(r)
+        return rows
+
+
+def get_connector(connector_id: str, org_id: str) -> Connector | None:
+    with db_session() as s:
+        row = (
+            s.query(Connector)
+            .filter(Connector.id == connector_id, Connector.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        s.expunge(row)
+        return row
+
+
+def delete_connector(connector_id: str, org_id: str) -> bool:
+    with db_session() as s:
+        row = (
+            s.query(Connector)
+            .filter(Connector.id == connector_id, Connector.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return False
+        s.delete(row)
+        s.commit()
+        return True
 
 
 # ---------------------------------------------------------------------------

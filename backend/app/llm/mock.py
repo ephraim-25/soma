@@ -101,6 +101,32 @@ class MockLLM(LLMClient):
                 {"tool": "guard_check", "title": "Contrôler l'absence de PII dans le rapport", "params": {"payload": "report", "env": "report"}},
                 {"tool": "exec_summary", "title": "Rédiger la synthèse demandée"},
             ]
+        # Connectors (lot 04 — point 4): reads are free, writes force HITL.
+        if re.search(
+            r"e-?mail|mail|courriel|agenda|calendar|slack|teams|drive|onedrive|"
+            r"connecteur|connector|outlook",
+            p,
+        ):
+            steps.append(
+                {"tool": "connector_read", "title": "Lire les connecteurs métier"}
+            )
+        if re.search(r"envoie|envoi|send|publie|post|réponds|reply|planifie", p):
+            provider = "slack" if "slack" in p else (
+                "google_calendar" if "agenda" in p or "calendar" in p else (
+                    "google_drive" if "drive" in p else "gmail"
+                )
+            )
+            steps.append(
+                {
+                    "tool": "connector_write",
+                    "title": "Écrire via le connecteur (validation requise)",
+                    "params": {
+                        "provider": provider,
+                        "action": "send",
+                        "payload": "demande de la mission",
+                    },
+                }
+            )
 
         if not steps:
             return {

@@ -228,3 +228,83 @@ def test_deliverable_is_org_scoped():
 
     assert other.get(f"/deliverables/{deliv_id}").status_code == 404
     assert other.get(f"/missions/{run_id}/deliverables").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Point 4 — OAuth connectors (mock grants), read tools, HITL-gated writes
+# ---------------------------------------------------------------------------
+
+
+def test_connector_catalog_connect_and_disconnect():
+    client, _ = register_client()
+    r = client.get("/connectors")
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["catalog"]) >= 8
+    assert body["connected"] == []
+    assert body["mode"] == "mock"
+
+    r = client.post("/connectors/gmail/connect")
+    assert r.status_code == 201, r.text
+    conn = r.json()
+    assert conn["provider"] == "gmail" and conn["mode"] == "mock"
+
+    # Reconnect refreshes the same grant instead of duplicating.
+    again = client.post("/connectors/gmail/connect").json()
+    assert again["id"] == conn["id"]
+
+    assert client.get("/connectors").json()["connected"][0]["id"] == conn["id"]
+
+    other, _ = register_client()
+    assert other.delete(f"/connectors/{conn['id']}").status_code == 404
+    assert client.delete(f"/connectors/{conn['id']}").status_code == 204
+    assert client.get("/connectors").json()["connected"] == []
+
+    assert client.post("/connectors/inconnu/connect").status_code == 404
+
+
+def test_connector_read_and_write_flow():
+    client, _ = register_client()
+    client.post("/connectors/gmail/connect")
+    client.post("/connectors/slack/connect")
+
+    # Read: free-form mission -> planner picks connector_read.
+    status_code, events = post_sse(
+        client, "/run",
+        {"prompt": "lis mes emails et messages slack", "language": "fr"},
+    )
+    assert status_code == 200
+    tools = [
+        e["payload"]["tool"]
+        for e in events
+        if e["type"] == "tool_result"
+    ]
+    assert "connector_read" in tools
+    read = next(
+        e for e in events
+        if e["type"] == "tool_result" and e["payload"]["tool"] == "connector_read"
+    )
+    assert "Gmail" in read["payload"]["summary"]
+
+    # Write: irreversible -> HITL pause, then real execution after approval.
+    status_code, events = post_sse(
+        client, "/run",
+        {"prompt": "envoie un message sur slack", "language": "fr"},
+    )
+    assert status_code == 200
+    hitl = next(e for e in events if e["type"] == "hitl_required")
+    assert hitl["payload"]["kind"] == "action"
+    assert hitl["payload"]["risk_level"] == "irreversible"
+    approval_id = hitl["payload"]["approval_id"]
+
+    status_code, events2 = post_sse(
+        client, "/approve",
+        {"approval_id": approval_id, "approved": True, "comment": "ok"},
+    )
+    assert status_code == 200
+    write = next(
+        e for e in events2
+        if e["type"] == "tool_result" and e["payload"]["tool"] == "connector_write_exec"
+    )
+    assert "EXÉCUTÉ" in write["payload"]["summary"]
+    assert "simulation" in write["payload"]["summary"].lower()

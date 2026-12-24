@@ -725,3 +725,57 @@ def download_deliverable(deliverable_id: str, user=Depends(current_user)) -> Res
             )
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Connectors (lot 04 — point 4): OAuth grants, read tools, HITL-gated writes
+# ---------------------------------------------------------------------------
+
+
+def _connector_out(c) -> dict:
+    return {
+        "id": c.id,
+        "provider": c.provider,
+        "label": c.label,
+        "scopes": c.scopes,
+        "status": c.status,
+        "mode": c.mode,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+@app.get("/connectors")
+def list_connectors(user=Depends(current_user)) -> dict:
+    """Provider catalog + the caller's organisation connected grants."""
+    from . import connectors as conn_mod
+
+    return {
+        "catalog": conn_mod.catalog(),
+        "connected": conn_mod.list_connected(user.org_id),
+        "mode": get_settings().connector_mode,
+    }
+
+
+@app.post("/connectors/{provider}/connect", status_code=status.HTTP_201_CREATED)
+def connect_provider(provider: str, user=Depends(current_user)) -> dict:
+    """Grant a connector (mock OAuth consent, or 501 in oauth mode)."""
+    from . import connectors as conn_mod
+
+    try:
+        return conn_mod.connect(
+            org_id=user.org_id,
+            provider=provider,
+            created_by=f"{user.name} <{user.email}>",
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Unknown provider: {provider}") from exc
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
+
+
+@app.delete("/connectors/{connector_id}", status_code=status.HTTP_204_NO_CONTENT)
+def disconnect_provider(connector_id: str, user=Depends(current_user)) -> Response:
+    """Revoke a connector grant (org-scoped)."""
+    if not db.delete_connector(connector_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown connector")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

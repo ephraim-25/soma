@@ -21,9 +21,17 @@ def _load_tools(mode: str) -> dict[str, Tool]:
 
         tools = build_mock_tools()
     # Real read tool available in both modes (lot 04 — uploaded documents).
+    from .connectors import (
+        ConnectorReadTool,
+        ConnectorWriteExecTool,
+        ConnectorWriteTool,
+    )
     from .docs import DocumentReadTool
 
     tools["document_read"] = DocumentReadTool()
+    tools["connector_read"] = ConnectorReadTool()
+    tools["connector_write"] = ConnectorWriteTool()
+    tools["connector_write_exec"] = ConnectorWriteExecTool()
     return tools
 
 

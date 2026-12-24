@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     # Set true when serving over HTTPS so the session cookie is Secure.
     auth_cookie_secure: bool = False
 
+    # Connectors (lot 04 — point 4): "mock" simulates OAuth grants with demo
+    # data so the demo/tests stay offline; "oauth" requires per-provider app
+    # credentials (env) and is not yet wired — connect returns 501.
+    connector_mode: Literal["mock", "oauth"] = "mock"
+
 
 @lru_cache
 def get_settings() -> Settings:
