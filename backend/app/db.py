@@ -1,0 +1,449 @@
+"""Persistence layer (lot 03) — SQLAlchemy 2.x, sync engine.
+
+`DATABASE_URL` selects the backend:
+  - `sqlite:///./soma.db`            -> local demo / tests (default)
+  - `postgresql+psycopg://user:pass@host/db` -> production (Neon, Supabase,
+    self-hosted PostgreSQL)
+
+Tables: organizations, users, auth_sessions, missions (durable run state),
+approvals (single-use, expiring HITL tokens), audit_entries (append-only,
+SHA-256 chained) and org_usage (monthly real LLM spend for the cost cap).
+
+All helpers open a short-lived Session; callers in async code should wrap
+them in `asyncio.to_thread` when they may block.
+"""
+
+import hashlib
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    create_engine,
+)
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session as OrmSession
+from sqlalchemy.orm import declarative_base, sessionmaker
+
+from .config import get_settings
+from .schemas import AuditEntryOut
+
+Base = declarative_base()
+
+
+def _uuid() -> str:
+    return uuid.uuid4().hex
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: datetime) -> datetime:
+    """SQLite returns naive datetimes even for DateTime(timezone=True)."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+class Organization(Base):
+    __tablename__ = "organizations"
+
+    id = Column(String(32), primary_key=True, default=_uuid)
+    name = Column(String(200), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(String(32), primary_key=True, default=_uuid)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    email = Column(String(320), nullable=False, unique=True, index=True)
+    password_hash = Column(String(300), nullable=False)
+    # admin | manager | employee — only admin/manager may approve HITL.
+    role = Column(String(20), nullable=False, default="employee")
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(String(32), ForeignKey("users.id"), nullable=False, index=True)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
+class Mission(Base):
+    """Durable run state — full RunSession payload as JSON."""
+
+    __tablename__ = "missions"
+
+    run_id = Column(String(64), primary_key=True)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    prompt = Column(String(4000), nullable=False)
+    scenario_id = Column(String(120), nullable=False)
+    status = Column(String(30), nullable=False, default="running")
+    payload = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now)
+    updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class Approval(Base):
+    """HITL approval token: distinct from run_id, single-use, expiring."""
+
+    __tablename__ = "approvals"
+
+    approval_id = Column(String(64), primary_key=True)
+    run_id = Column(String(64), nullable=False, index=True)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
+class AuditRow(Base):
+    """Append-only audit entries (F03). Never updated or deleted."""
+
+    __tablename__ = "audit_entries"
+    __table_args__ = (UniqueConstraint("run_id", "idx", name="uq_audit_run_idx"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    org_id = Column(String(32), nullable=False, index=True)
+    run_id = Column(String(64), nullable=False, index=True)
+    idx = Column(Integer, nullable=False)
+    timestamp = Column(String(40), nullable=False)
+    agent = Column(String(20), nullable=False)
+    tool = Column(String(120), nullable=False)
+    params_summary = Column(JSON, nullable=False, default=dict)
+    rationale = Column(String(2000), nullable=False, default="")
+    evidence = Column(JSON, nullable=False, default=list)
+    confidence_score = Column(Float, nullable=False)
+    confidence_rationale = Column(String(500), nullable=False, default="")
+    human_decision = Column(JSON, nullable=True)
+    prev_hash = Column(String(64), nullable=False)
+    hash = Column(String(64), nullable=False)
+
+
+class OrgUsage(Base):
+    """Monthly real LLM spend per organisation (cost cap, lot 03)."""
+
+    __tablename__ = "org_usage"
+    __table_args__ = (UniqueConstraint("org_id", "period", name="uq_org_usage_period"),)
+
+    org_id = Column(String(32), primary_key=True)
+    period = Column(String(7), primary_key=True)  # "YYYY-MM"
+    cost_usd = Column(Float, nullable=False, default=0.0)
+
+
+# ---------------------------------------------------------------------------
+# Engine / schema
+# ---------------------------------------------------------------------------
+
+_engines: dict[str, Engine] = {}
+_factories: dict[str, sessionmaker[OrmSession]] = {}
+_schema_ready: set[str] = set()
+
+
+def get_engine() -> Engine:
+    url = get_settings().database_url
+    if url not in _engines:
+        kwargs: dict[str, Any] = {}
+        if url.startswith("sqlite"):
+            kwargs["connect_args"] = {"check_same_thread": False}
+        _engines[url] = create_engine(url, **kwargs)
+    return _engines[url]
+
+
+def _factory() -> sessionmaker[OrmSession]:
+    url = get_settings().database_url
+    if url not in _factories:
+        _factories[url] = sessionmaker(bind=get_engine(), expire_on_commit=False)
+    return _factories[url]
+
+
+def db_session() -> OrmSession:
+    """Short-lived session. Ensures schema exists on first use (lazy init so
+    TestClient without lifespan still works)."""
+    url = get_settings().database_url
+    if url not in _schema_ready:
+        Base.metadata.create_all(get_engine())
+        _schema_ready.add(url)
+    return _factory()()
+
+
+def reset_caches() -> None:
+    """Test hook: forget engines/ready-flags (e.g. after DATABASE_URL change)."""
+    _engines.clear()
+    _factories.clear()
+    _schema_ready.clear()
+
+
+# ---------------------------------------------------------------------------
+# Auth helpers
+# ---------------------------------------------------------------------------
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_auth_session(user: User, ttl_hours: int) -> str:
+    token = secrets.token_urlsafe(32)
+    with db_session() as s:
+        s.add(
+            AuthSession(
+                token_hash=hash_token(token),
+                user_id=user.id,
+                org_id=user.org_id,
+                expires_at=_now() + timedelta(hours=ttl_hours),
+            )
+        )
+        s.commit()
+    return token
+
+
+def get_user_by_token(token: str) -> User | None:
+    with db_session() as s:
+        row = (
+            s.query(AuthSession)
+            .filter(AuthSession.token_hash == hash_token(token))
+            .one_or_none()
+        )
+        if row is None or _aware(row.expires_at) <= _now():
+            return None
+        return s.query(User).filter(User.id == row.user_id).one_or_none()
+
+
+def delete_auth_session(token: str) -> None:
+    with db_session() as s:
+        row = (
+            s.query(AuthSession)
+            .filter(AuthSession.token_hash == hash_token(token))
+            .one_or_none()
+        )
+        if row is not None:
+            s.delete(row)
+            s.commit()
+
+
+# ---------------------------------------------------------------------------
+# Mission / approval / audit / usage persistence
+# ---------------------------------------------------------------------------
+
+
+def save_mission(run_id: str, org_id: str, prompt: str, scenario_id: str,
+                 status: str, payload: dict[str, Any]) -> None:
+    with db_session() as s:
+        row = s.query(Mission).filter(Mission.run_id == run_id).one_or_none()
+        if row is None:
+            s.add(Mission(run_id=run_id, org_id=org_id, prompt=prompt,
+                          scenario_id=scenario_id, status=status, payload=payload))
+        else:
+            row.status = status
+            row.payload = payload
+        s.commit()
+
+
+def load_mission(run_id: str) -> Mission | None:
+    with db_session() as s:
+        row = s.query(Mission).filter(Mission.run_id == run_id).one_or_none()
+        if row is None:
+            return None
+        s.expunge(row)
+        return row
+
+
+def create_approval(approval_id: str, run_id: str, org_id: str,
+                    expires_at: datetime) -> None:
+    with db_session() as s:
+        if s.query(Approval).filter(Approval.approval_id == approval_id).one_or_none():
+            return
+        s.add(Approval(approval_id=approval_id, run_id=run_id, org_id=org_id,
+                       expires_at=expires_at))
+        s.commit()
+
+
+def consume_approval(approval_id: str, org_id: str) -> Approval | None:
+    """Atomically-ish mark an approval used. Returns the row, or None when
+    unknown / wrong org / expired / already consumed."""
+    with db_session() as s:
+        row = (
+            s.query(Approval)
+            .filter(Approval.approval_id == approval_id)
+            .one_or_none()
+        )
+        if row is None or row.org_id != org_id:
+            return None
+        if row.consumed_at is not None or _aware(row.expires_at) <= _now():
+            return None
+        row.consumed_at = _now()
+        s.commit()
+        s.expunge(row)
+        return row
+
+
+def get_approval(approval_id: str) -> Approval | None:
+    with db_session() as s:
+        row = (
+            s.query(Approval)
+            .filter(Approval.approval_id == approval_id)
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        s.expunge(row)
+        return row
+
+
+def record_audit_entry(org_id: str, run_id: str, entry: AuditEntryOut) -> None:
+    """Append one audit row. Append-only: no update/delete path exists."""
+    with db_session() as s:
+        s.add(
+            AuditRow(
+                org_id=org_id,
+                run_id=run_id,
+                idx=entry.index,
+                timestamp=entry.timestamp,
+                agent=str(entry.agent),
+                tool=entry.tool,
+                params_summary=dict(entry.params_summary),
+                rationale=entry.rationale,
+                evidence=list(entry.evidence),
+                confidence_score=entry.confidence_score,
+                confidence_rationale=entry.confidence_rationale,
+                human_decision=(
+                    entry.human_decision.model_dump() if entry.human_decision else None
+                ),
+                prev_hash=entry.prev_hash,
+                hash=entry.hash,
+            )
+        )
+        s.commit()
+
+
+def get_audit_entries(run_id: str, org_id: str) -> list[AuditEntryOut]:
+    with db_session() as s:
+        rows = (
+            s.query(AuditRow)
+            .filter(AuditRow.run_id == run_id, AuditRow.org_id == org_id)
+            .order_by(AuditRow.idx)
+            .all()
+        )
+        return [
+            AuditEntryOut(
+                index=r.idx,
+                timestamp=r.timestamp,
+                agent=r.agent,
+                tool=r.tool,
+                params_summary=dict(r.params_summary or {}),
+                rationale=r.rationale,
+                evidence=list(r.evidence or []),
+                confidence_score=r.confidence_score,
+                confidence_rationale=r.confidence_rationale,
+                human_decision=r.human_decision,
+                prev_hash=r.prev_hash,
+                hash=r.hash,
+            )
+            for r in rows
+        ]
+
+
+def run_belongs_to_org(run_id: str, org_id: str) -> bool:
+    with db_session() as s:
+        row = s.query(Mission).filter(Mission.run_id == run_id).one_or_none()
+        return row is not None and row.org_id == org_id
+
+
+def add_org_cost(org_id: str, cost_usd: float) -> None:
+    if cost_usd <= 0:
+        return
+    period = _now().strftime("%Y-%m")
+    with db_session() as s:
+        row = (
+            s.query(OrgUsage)
+            .filter(OrgUsage.org_id == org_id, OrgUsage.period == period)
+            .one_or_none()
+        )
+        if row is None:
+            s.add(OrgUsage(org_id=org_id, period=period, cost_usd=cost_usd))
+        else:
+            row.cost_usd += cost_usd
+        s.commit()
+
+
+def get_org_cost(org_id: str) -> float:
+    period = _now().strftime("%Y-%m")
+    with db_session() as s:
+        row = (
+            s.query(OrgUsage)
+            .filter(OrgUsage.org_id == org_id, OrgUsage.period == period)
+            .one_or_none()
+        )
+        return float(row.cost_usd) if row else 0.0
+
+
+# ---------------------------------------------------------------------------
+# User creation / lookup (used by auth endpoints)
+# ---------------------------------------------------------------------------
+
+
+def create_organization_with_admin(
+    org_name: str, user_name: str, email: str, password_hash: str
+) -> tuple[Organization, User]:
+    with db_session() as s:
+        org = Organization(name=org_name)
+        s.add(org)
+        s.flush()
+        user = User(org_id=org.id, name=user_name, email=email.lower(),
+                    password_hash=password_hash, role="admin")
+        s.add(user)
+        s.commit()
+        s.refresh(org)
+        s.refresh(user)
+        s.expunge_all()
+        return org, user
+
+
+def create_member(org_id: str, name: str, email: str, password_hash: str,
+                  role: str) -> User:
+    with db_session() as s:
+        user = User(org_id=org_id, name=name, email=email.lower(),
+                    password_hash=password_hash, role=role)
+        s.add(user)
+        try:
+            s.commit()
+        except Exception:
+            s.rollback()
+            raise
+        s.refresh(user)
+        s.expunge(user)
+        return user
+
+
+def get_user_by_email(email: str) -> User | None:
+    with db_session() as s:
+        user = s.query(User).filter(User.email == email.lower()).one_or_none()
+        if user is None:
+            return None
+        s.expunge(user)
+        return user
+
+
+def get_organization(org_id: str) -> Organization | None:
+    with db_session() as s:
+        org = s.query(Organization).filter(Organization.id == org_id).one_or_none()
+        if org is None:
+            return None
+        s.expunge(org)
+        return org

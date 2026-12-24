@@ -8,15 +8,14 @@ import json
 import os
 from typing import Any
 
-from fastapi.testclient import TestClient
+from conftest import make_client
 
-from app.main import app
 from app.orchestrator import advance
 from app.scenarios import StepDef
 from app.session import RunSession, StepRuntime, store
 from app.tools.base import Tool
 
-client = TestClient(app)
+client = make_client()
 
 
 def post_sse(path: str, body: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:

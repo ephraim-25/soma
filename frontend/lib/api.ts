@@ -3,6 +3,19 @@ import type { ApproveRequest, RunRequestBody, ScenarioInfo, SomaEvent } from "./
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+// Lot 03: session cookie auth — every call sends credentials.
+const FETCH_OPTS: RequestInit = { credentials: "include" };
+
+export type UserRole = "admin" | "manager" | "employee";
+export type AuthUser = {
+  id: string;
+  org_id: string;
+  org_name: string;
+  name: string;
+  email: string;
+  role: UserRole;
+};
+
 /** Lightweight wake-up probe — retries silently while a free-tier backend sleeps. */
 export async function checkHealth(timeoutMs = 4000): Promise<boolean> {
   const ctrl = new AbortController();
@@ -37,6 +50,7 @@ async function postJson<T>(path: string, body: unknown): Promise<Response> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      ...FETCH_OPTS,
     });
   } catch {
     throw new ApiError(0, `Backend injoignable (${API_URL}). Démarrez-le avec uvicorn.`);
@@ -103,7 +117,10 @@ export async function consumeSse(
 
 export async function listScenarios(): Promise<ScenarioInfo[]> {
   try {
-    const res = await fetch(`${API_URL}/scenarios`, { cache: "no-store" });
+    const res = await fetch(`${API_URL}/scenarios`, {
+      cache: "no-store",
+      ...FETCH_OPTS,
+    });
     if (!res.ok) return [];
     const json = (await res.json()) as { scenarios: ScenarioInfo[] };
     return json.scenarios ?? [];
@@ -126,4 +143,64 @@ export async function approveRun(
 ): Promise<void> {
   const res = await postJson("/approve", body);
   await consumeSse(res, onEvent);
+}
+
+// ---------------------------------------------------------------------------
+// Auth (lot 03)
+// ---------------------------------------------------------------------------
+
+async function authJson<T>(path: string, body?: unknown, method = "POST"): Promise<T> {
+  const res = await fetch(`${API_URL}${path}`, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    ...FETCH_OPTS,
+  });
+  if (res.status === 401) return null as T;
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const json = (await res.json()) as { detail?: string };
+      if (json.detail) detail = json.detail;
+    } catch {
+      /* non-JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return (await res.json()) as T;
+}
+
+/** Current session user, or null when unauthenticated/expired. */
+export async function getMe(): Promise<AuthUser | null> {
+  try {
+    return await authJson<AuthUser>("/auth/me", undefined, "GET");
+  } catch {
+    return null;
+  }
+}
+
+export function login(email: string, password: string): Promise<AuthUser | null> {
+  return authJson<AuthUser>("/auth/login", { email, password });
+}
+
+export function register(
+  orgName: string,
+  name: string,
+  email: string,
+  password: string,
+): Promise<AuthUser | null> {
+  return authJson<AuthUser>("/auth/register", {
+    org_name: orgName,
+    name,
+    email,
+    password,
+  });
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await authJson<{ status: string }>("/auth/logout", {});
+  } catch {
+    /* best effort */
+  }
 }

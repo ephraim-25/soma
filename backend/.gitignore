@@ -21,3 +21,7 @@ Thumbs.db
 
 # Misc
 *.log
+
+# Local SQLite databases (lot 03)
+*.db
+*.db-journal

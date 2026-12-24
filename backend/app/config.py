@@ -33,6 +33,19 @@ class Settings(BaseSettings):
     llm_model: str = "claude-sonnet-4-5"
     llm_max_tokens: int = 1024
 
+    # Persistence & auth (lot 03). DATABASE_URL: sqlite:///./soma.db for the
+    # local demo, postgresql+psycopg://... for production (Neon/Supabase/self).
+    database_url: str = "sqlite:///./soma.db"
+    session_ttl_hours: int = 12
+    # HITL approvals are single-use and expire (lot 03).
+    approval_ttl_minutes: int = 15
+    # Per-organisation request throttle on run/approve endpoints.
+    rate_limit_per_minute: int = 30
+    # Monthly real-LLM spend ceiling per organisation (USD). 0 disables.
+    llm_monthly_cost_cap_usd: float = 25.0
+    # Set true when serving over HTTPS so the session cookie is Secure.
+    auth_cookie_secure: bool = False
+
 
 @lru_cache
 def get_settings() -> Settings:

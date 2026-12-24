@@ -12,7 +12,9 @@ Confidence governance (F04):
   >= 0.80                       -> automatic
 """
 
+import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from typing import Literal, cast
 
 from .audit import append_audit
@@ -75,7 +77,19 @@ def _failed_result(tool_name: str, exc: Exception) -> ToolResult:
 
 
 def _scenario(session: RunSession) -> ScenarioDef:
-    return get_scenario(session.scenario_id)
+    try:
+        return get_scenario(session.scenario_id)
+    except KeyError:
+        # Dynamic planner scenarios (lot 02) live only in memory — rebuild a
+        # minimal definition from the persisted steps so a resumed run (lot 03)
+        # still works after a restart.
+        return ScenarioDef(
+            id=session.scenario_id,
+            title=session.prompt[:60],
+            description="Plan généré par le planificateur.",
+            steps=[s.defn for s in session.steps],
+            sources=[s.defn.tool for s in session.steps],
+        )
 
 
 def _llm_cost(session: RunSession) -> float:
@@ -179,7 +193,8 @@ def _hitl_event(
     return HitlRequiredEvent(
         run_id=session.run_id,
         payload=HitlRequiredPayload(
-            approval_id=session.run_id,
+            # Lot 03: single-use, expiring approval token — distinct from run_id.
+            approval_id=session.approval_id or session.run_id,
             kind=kind,
             reason=reason,
             action_summary=result.summary,
@@ -232,6 +247,7 @@ def _audit_human(session: RunSession, pending: PendingApproval, decision: str, c
         confidence_score=pending.confidence_score,
         confidence_rationale="Validation humaine — sort du score automatisé.",
         human_decision=HumanDecision(
+            validator=session.validator or "human",
             decision=cast(Literal["approved", "rejected"], decision),
             comment=comment,
         ),
@@ -561,6 +577,12 @@ async def advance(session: RunSession) -> AsyncIterator[SomaEvent]:
                 confidence_rationale=result.confidence_rationale,
                 guard=result.guard.model_dump() if result.guard else None,
             )
+            # Lot 03: issue a fresh single-use, expiring approval token.
+            session.approval_id = uuid.uuid4().hex
+            session.approval_expires_at = (
+                datetime.now(timezone.utc)
+                + timedelta(minutes=get_settings().approval_ttl_minutes)
+            ).isoformat()
             session.status = SessionStatus.AWAITING_APPROVAL
             yield _hitl_event(session, rt, result, kind=payload_kind, reason=reason or "")
             return

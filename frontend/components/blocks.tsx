@@ -731,7 +731,7 @@ export function FinalBlock({ item }: { item: FinalItem }) {
                     <span style={{ color: "var(--muted)" }}>
                       {Math.round(e.confidence_score * 100)}%
                       {e.human_decision
-                        ? ` · ${t("humanGate")}: ${e.human_decision.decision === "approved" ? t("approved") : t("rejected")}${e.human_decision.comment ? ` (${e.human_decision.comment})` : ""}`
+                        ? ` · ${t("humanGate")}: ${e.human_decision.validator} — ${e.human_decision.decision === "approved" ? t("approved") : t("rejected")}${e.human_decision.comment ? ` (${e.human_decision.comment})` : ""}`
                         : ""}
                     </span>
                   </div>

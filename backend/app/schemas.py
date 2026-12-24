@@ -258,3 +258,50 @@ class ApproveRequest(BaseModel):
     # Optional parameter overrides merged into the action being approved
     # (used when the approved step is executed after the pause).
     action_params: dict[str, Any] | None = None
+
+
+# ---------------------------------------------------------------------------
+# Auth & audit (lot 03) — not part of the SSE contract
+# ---------------------------------------------------------------------------
+
+UserRole = Literal["admin", "manager", "employee"]
+_APPROVER_ROLES = ("admin", "manager")
+
+
+class RegisterRequest(BaseModel):
+    """Create a new organisation + its first admin user."""
+
+    org_name: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=200)
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class MemberCreateRequest(BaseModel):
+    """Admin-only: add a user to the caller's organisation."""
+
+    name: str = Field(min_length=1, max_length=200)
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=200)
+    role: UserRole = "employee"
+
+
+class UserOut(BaseModel):
+    id: str
+    org_id: str
+    org_name: str = ""
+    name: str
+    email: str
+    role: UserRole
+
+
+class AuditVerifyOut(BaseModel):
+    run_id: str
+    valid: bool
+    entries: int
+    first_invalid_index: int | None = None

@@ -1,7 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, approveRun, checkHealth, listScenarios, startRun } from "@/lib/api";
+import {
+  ApiError,
+  approveRun,
+  checkHealth,
+  getMe,
+  listScenarios,
+  logout,
+  startRun,
+  type AuthUser,
+} from "@/lib/api";
 import { I18nProvider, SCENARIO_I18N, useI18n, type Lang } from "@/lib/i18n";
 import type {
   AgentName,
@@ -18,6 +27,7 @@ import type {
   ToolCallEvent,
   ToolResultEvent,
 } from "@/lib/types";
+import AuthScreen from "./Auth";
 import {
   ClarifyBlock,
   FinalBlock,
@@ -63,6 +73,8 @@ export default function RunConsole() {
 
 function Shell() {
   const { t, lang, setLang, theme, setTheme, dir } = useI18n();
+  // Lot 03: session auth — undefined while probing, null = show login.
+  const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
   const [prompt, setPrompt] = useState("");
   const [scenarioId, setScenarioId] = useState<string>("__free__");
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
@@ -84,6 +96,17 @@ function Shell() {
   const historyRef = useRef<ChatMessage[]>([]);
   const lastRunIdRef = useRef<string | null>(null);
   const busy = status === "running" || status === "awaiting";
+
+  /* Resolve the session cookie once on mount (lot 03). */
+  useEffect(() => {
+    let cancelled = false;
+    getMe().then((u) => {
+      if (!cancelled) setUser(u);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /* Silent wake-up ping on mount (free-tier backend cold start). */
   useEffect(() => {
@@ -109,8 +132,9 @@ function Shell() {
     };
   }, []);
 
-  /* Load scripted scenarios (GET /scenarios). */
+  /* Load scripted scenarios (GET /scenarios) — requires auth (lot 03). */
   useEffect(() => {
+    if (!user) return;
     listScenarios().then((list) => {
       setScenarios(list);
       if (list.length > 0 && !list.some((s) => s.id === scenarioId)) {
@@ -296,6 +320,10 @@ function Shell() {
       );
       setStatus((s) => (s === "running" ? "idle" : s));
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null); // session expired mid-run -> back to login
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Erreur inattendue");
       setStatus("idle");
     }
@@ -358,7 +386,17 @@ function Shell() {
       );
       setError(err instanceof ApiError ? err.message : "Erreur inattendue");
       setStatus("awaiting");
+      if (err instanceof ApiError && err.status === 401) setUser(null);
     }
+  };
+
+  const signOut = async () => {
+    await logout();
+    setUser(null);
+    setItems([]);
+    setStatus("idle");
+    historyRef.current = [];
+    lastRunIdRef.current = null;
   };
 
   const serverLabel =
@@ -380,6 +418,19 @@ function Shell() {
     }
     el.scrollIntoView({ behavior: "smooth", block: "center" });
   };
+
+  if (user === undefined) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card" style={{ textAlign: "center", color: "var(--muted)" }}>
+          SOMA…
+        </div>
+      </div>
+    );
+  }
+  if (user === null) {
+    return <AuthScreen onAuth={setUser} />;
+  }
 
   return (
     <div className="shell">
@@ -430,6 +481,15 @@ function Shell() {
             <span className={`dot ${server === "ready" ? "ready" : server === "checking" ? "waking" : ""}`} />
             {serverLabel}
           </span>
+        </div>
+        <div className="sidebar-user">
+          <div className="agent-name" style={{ fontSize: 12 }}>{user.name}</div>
+          <div className="agent-desc ltr" style={{ fontSize: 10 }}>
+            {user.org_name} · {user.role}
+          </div>
+          <button className="btn ghost" style={{ marginTop: 6, padding: "4px 10px", fontSize: 11 }} onClick={signOut}>
+            {t("signOut")}
+          </button>
         </div>
       </aside>
 

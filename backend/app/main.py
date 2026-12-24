@@ -1,21 +1,37 @@
 """SOMA backend — FastAPI entrypoint.
 
 Endpoints:
-  GET  /health     -> lightweight wake-up / keep-alive probe
-  GET  /scenarios  -> list of scripted business scenarios (F06)
-  POST /run        -> SSE stream of the 5 contract event types
-  POST /approve    -> resume a HITL-paused run, streamed as SSE
+  GET  /health     -> lightweight wake-up / keep-alive probe (public)
+  POST /auth/*     -> register / login / logout / me / members (lot 03)
+  GET  /scenarios  -> list of scripted business scenarios (F06, auth)
+  POST /run        -> SSE stream of the 5 contract event types (auth + rate limit)
+  POST /approve    -> resume a HITL-paused run (admin/manager only, single-use)
+  GET  /audit/{run_id}          -> chained audit trail (org-scoped)
+  GET  /audit/{run_id}/verify   -> SHA-256 chain verification (org-scoped)
 """
 
+import asyncio
+import re
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
+from . import db
+from .audit import verify_chain
+from .auth import (
+    clear_session_cookie,
+    current_user,
+    rate_limit,
+    require_approver,
+    set_session_cookie,
+    user_out,
+)
 from .config import get_settings
-from .llm.base import Usage
+from .llm.base import Usage, cost_usd
 from .orchestrator import advance
 from .planner import PlanOutcome, PlanRejected, plan_request
 from .scenarios import (
@@ -27,7 +43,17 @@ from .scenarios import (
     scenario_public,
     validate_overrides,
 )
-from .schemas import ApproveRequest, RunRequest, SomaEvent
+from .schemas import (
+    ApproveRequest,
+    AuditVerifyOut,
+    LoginRequest,
+    MemberCreateRequest,
+    RegisterRequest,
+    RunRequest,
+    SomaEvent,
+    UserOut,
+)
+from .security import hash_password, verify_password
 from .session import RunSession, SessionStatus, StepRuntime, store
 
 app = FastAPI(
@@ -60,14 +86,51 @@ def _sse_frame(event: SomaEvent) -> str:
     return f"event: {event.type}\ndata: {event.model_dump_json()}\n\n"
 
 
+def _persist(session: RunSession) -> None:
+    """Sync DB write — durable mission state + audit rows (lot 03)."""
+    db.save_mission(
+        session.run_id,
+        session.org_id,
+        session.prompt,
+        session.scenario_id,
+        session.status.value,
+        session.to_dict(),
+    )
+
+
+def _ensure_approval_row(session: RunSession) -> None:
+    """Persist the single-use approval token when a HITL pause occurs."""
+    if session.approval_id and session.org_id:
+        expires = session.approval_expires_at
+        if expires:
+            db.create_approval(
+                session.approval_id,
+                session.run_id,
+                session.org_id,
+                datetime.fromisoformat(expires),
+            )
+
+
 async def _event_stream(session: RunSession) -> AsyncIterator[str]:
     """Stream events one at a time as the orchestrator produces them.
 
     `advance()` is an async generator: each SSE frame is flushed as soon as
-    the corresponding event exists (progressive streaming, lot 02).
+    the corresponding event exists (progressive streaming, lot 02). Every
+    event also persists the session so a HITL pause survives restarts (lot 03).
     """
     async for event in advance(session):
+        if event.type == "hitl_required":
+            await asyncio.to_thread(_ensure_approval_row, session)
         yield _sse_frame(event)
+        await asyncio.to_thread(_persist, session)
+    await asyncio.to_thread(_persist, session)
+    # Real LLM spend accrues to the organisation's monthly counter (cost cap).
+    if session.org_id and session.llm_model:
+        cost = cost_usd(
+            session.llm_model, session.llm_input_tokens, session.llm_output_tokens
+        )
+        if cost > 0:
+            await asyncio.to_thread(db.add_org_cost, session.org_id, cost)
 
 
 @app.get("/health")
@@ -77,7 +140,7 @@ def health() -> dict[str, str]:
 
 
 @app.get("/scenarios")
-def scenarios() -> dict:
+def scenarios(_: object = Depends(current_user)) -> dict:
     """List scripted business scenarios available for POST /run (F06)."""
     return {
         "scenarios": [scenario_public(s) for s in SCENARIOS.values()],
@@ -109,12 +172,16 @@ def _dynamic_scenario(outcome: PlanOutcome, prompt: str) -> ScenarioDef:
 
 
 @app.post("/run")
-async def run(body: RunRequest) -> StreamingResponse:
+async def run(
+    body: RunRequest,
+    user=Depends(rate_limit),
+) -> StreamingResponse:
     """Start a supervised run and stream plan/tool/hitl/final events over SSE.
 
     With `scenario_id` (or legacy `scenario`) a scripted scenario runs.
     Without it, the LLM planner builds a custom plan from the free prompt —
     or answers with a `clarification` event when it cannot proceed (lot 02).
+    Requires authentication; throttled per organisation (lot 03).
     """
     history = [m.model_dump() for m in body.history]
     parent_prompt: str | None = None
@@ -139,6 +206,16 @@ async def run(body: RunRequest) -> StreamingResponse:
             raise HTTPException(status_code=400, detail="; ".join(override_errors))
         step_defs = apply_overrides(scenario.steps, body.plan_overrides)
     else:
+        # AI cost cap per organisation — checked before spending tokens.
+        cap = get_settings().llm_monthly_cost_cap_usd
+        if cap > 0:
+            spent = await asyncio.to_thread(db.get_org_cost, user.org_id)
+            if spent >= cap:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    f"Plafond de coût IA mensuel atteint pour votre "
+                    f"organisation (${cap:.2f}) — contactez un administrateur",
+                )
         # Free-form request -> LLM planner (mock in demo, Claude if configured).
         try:
             outcome = await plan_request(
@@ -172,6 +249,7 @@ async def run(body: RunRequest) -> StreamingResponse:
     session = store.create(
         RunSession(
             run_id=uuid.uuid4().hex,
+            org_id=user.org_id,
             prompt=body.prompt,
             scenario_id=scenario_id,
             language=body.language,
@@ -184,6 +262,7 @@ async def run(body: RunRequest) -> StreamingResponse:
             clarification=clarification,
         )
     )
+    await asyncio.to_thread(_persist, session)
     return StreamingResponse(
         _event_stream(session),
         media_type="text/event-stream",
@@ -192,11 +271,42 @@ async def run(body: RunRequest) -> StreamingResponse:
 
 
 @app.post("/approve")
-async def approve(body: ApproveRequest) -> StreamingResponse:
-    """Resume (or cancel) a run paused by `hitl_required`, streamed as SSE."""
-    session = store.get(body.approval_id)
-    if session is None:
+async def approve(
+    body: ApproveRequest,
+    user=Depends(require_approver),
+) -> StreamingResponse:
+    """Resume (or cancel) a run paused by `hitl_required`, streamed as SSE.
+
+    Lot 03 governance:
+    - `approval_id` is a single-use, expiring token distinct from `run_id`;
+    - only admin/manager roles may approve (employee -> 403);
+    - the approval must belong to the caller's organisation;
+    - the validator's name is recorded in the chained audit trail.
+    """
+    rate_limit(user)
+
+    # 1) Resolve the approval token (org-scoped, expiry + single-use checked).
+    approval = await asyncio.to_thread(db.get_approval, body.approval_id)
+    if approval is None or approval.org_id != user.org_id:
         raise HTTPException(status_code=404, detail="Unknown approval_id")
+    now = datetime.now(timezone.utc)
+    expires = approval.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    if expires <= now:
+        raise HTTPException(status_code=410, detail="Approval expired")
+    if approval.consumed_at is not None:
+        raise HTTPException(status_code=409, detail="Approval already used")
+
+    # 2) Locate the paused session — memory first, durable store as fallback.
+    run_id = approval.run_id
+    session = store.get(run_id)
+    if session is None:
+        mission = await asyncio.to_thread(db.load_mission, run_id)
+        if mission is None or mission.org_id != user.org_id:
+            raise HTTPException(status_code=404, detail="Unknown run")
+        session = RunSession.from_dict(mission.payload)
+        store.create(session)
     if session.status != SessionStatus.AWAITING_APPROVAL or session.pending is None:
         raise HTTPException(
             status_code=409,
@@ -207,15 +317,122 @@ async def approve(body: ApproveRequest) -> StreamingResponse:
         override_errors = validate_overrides(remaining, body.modified_plan)
         if override_errors:
             raise HTTPException(status_code=400, detail="; ".join(override_errors))
+
+    # 3) Consume the token — single use, checked again atomically.
+    consumed = await asyncio.to_thread(
+        db.consume_approval, body.approval_id, user.org_id
+    )
+    if consumed is None:
+        raise HTTPException(status_code=409, detail="Approval already used")
+
+    validator = f"{user.name} <{user.email}> ({user.role})"
     store.resolve(
-        body.approval_id,
+        run_id,
         body.approved,
         body.comment,
         body.modified_plan,
         body.action_params,
+        validator=validator,
     )
     return StreamingResponse(
         _event_stream(session),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
+
+
+# ---------------------------------------------------------------------------
+# Auth endpoints (lot 03) — /health stays public, everything else requires
+# the soma_session cookie.
+# ---------------------------------------------------------------------------
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _check_email(email: str) -> str:
+    email = email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Adresse e-mail invalide")
+    return email
+
+
+@app.post("/auth/register", status_code=status.HTTP_201_CREATED)
+def auth_register(body: RegisterRequest, response: Response) -> UserOut:
+    """Create an organisation and its first admin account, then log in."""
+    email = _check_email(body.email)
+    if db.get_user_by_email(email) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Cet e-mail est déjà utilisé")
+    _, user = db.create_organization_with_admin(
+        body.org_name.strip(), body.name.strip(), email, hash_password(body.password)
+    )
+    token = db.create_auth_session(user, get_settings().session_ttl_hours)
+    set_session_cookie(response, token)
+    return user_out(user)
+
+
+@app.post("/auth/login")
+def auth_login(body: LoginRequest, response: Response) -> UserOut:
+    email = _check_email(body.email)
+    user = db.get_user_by_email(email)
+    if user is None or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Identifiants invalides")
+    token = db.create_auth_session(user, get_settings().session_ttl_hours)
+    set_session_cookie(response, token)
+    return user_out(user)
+
+
+@app.post("/auth/logout")
+def auth_logout(request: Request, response: Response) -> dict[str, str]:
+    token = request.cookies.get("soma_session")
+    if token:
+        db.delete_auth_session(token)
+    clear_session_cookie(response)
+    return {"status": "logged_out"}
+
+
+@app.get("/auth/me")
+def auth_me(user=Depends(current_user)) -> UserOut:
+    return user_out(user)
+
+
+@app.post("/auth/members", status_code=status.HTTP_201_CREATED)
+def auth_add_member(
+    body: MemberCreateRequest, admin=Depends(current_user)
+) -> UserOut:
+    """Admin-only: invite a member into the caller's organisation."""
+    if admin.role != "admin":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Seul un administrateur peut ajouter un membre"
+        )
+    email = _check_email(body.email)
+    if db.get_user_by_email(email) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Cet e-mail est déjà utilisé")
+    user = db.create_member(
+        admin.org_id, body.name.strip(), email,
+        hash_password(body.password), body.role,
+    )
+    return user_out(user)
+
+
+# ---------------------------------------------------------------------------
+# Audit endpoints (lot 03) — org-scoped, append-only reads.
+# ---------------------------------------------------------------------------
+
+
+@app.get("/audit/{run_id}")
+def audit_trail(run_id: str, user=Depends(current_user)) -> dict:
+    """Return the chained audit trail for a run owned by the caller's org."""
+    if not db.run_belongs_to_org(run_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown run")
+    entries = db.get_audit_entries(run_id, user.org_id)
+    return {"run_id": run_id, "entries": [e.model_dump() for e in entries]}
+
+
+@app.get("/audit/{run_id}/verify")
+def audit_verify(run_id: str, user=Depends(current_user)) -> AuditVerifyOut:
+    """Recompute the SHA-256 chain over the stored audit trail."""
+    if not db.run_belongs_to_org(run_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown run")
+    entries = db.get_audit_entries(run_id, user.org_id)
+    result = verify_chain(entries)
+    return AuditVerifyOut(run_id=run_id, **result)
