@@ -947,3 +947,38 @@ def delete_memory(memory_id: str, user=Depends(current_user)) -> Response:
     if not db.delete_memory(memory_id, user.org_id):
         raise HTTPException(status_code=404, detail="Unknown memory entry")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/approvals/pending")
+def pending_approvals(user=Depends(current_user)) -> dict:
+    """« À valider » inbox (lot 04 — point 7): every unconsumed, unexpired
+    HITL approval of the org, enriched with the mission context."""
+    now = datetime.now(timezone.utc)
+    rows = db.list_pending_approvals(user.org_id, now)
+    items = []
+    for a in rows:
+        expires = a.expires_at
+        if expires is not None and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires is not None and expires <= now:
+            continue  # expired between claim and read
+        mission = db.load_mission(a.run_id)
+        payload = (mission.payload if mission else {}) or {}
+        pending = payload.get("pending") or {}
+        items.append(
+            {
+                "approval_id": a.approval_id,
+                "run_id": a.run_id,
+                "prompt": mission.prompt if mission else "",
+                "scenario_id": mission.scenario_id if mission else "",
+                "kind": pending.get("kind"),
+                "step_id": pending.get("step_id"),
+                "action_summary": pending.get("action_summary", ""),
+                "risk_level": pending.get("risk_level"),
+                "reversible": pending.get("reversible"),
+                "confidence_score": pending.get("confidence_score"),
+                "expires_at": expires.isoformat() if expires else None,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+        )
+    return {"approvals": items}

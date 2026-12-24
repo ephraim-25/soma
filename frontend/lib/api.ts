@@ -562,3 +562,33 @@ export async function updateMemory(
 export async function deleteMemory(id: string): Promise<void> {
   await fetch(`${API_URL}/memory/${id}`, { method: "DELETE", ...FETCH_OPTS });
 }
+
+// ---------------------------------------------------------------------------
+// Validation inbox (lot 04 — point 7)
+// ---------------------------------------------------------------------------
+
+export type PendingApproval = {
+  approval_id: string;
+  run_id: string;
+  prompt: string;
+  scenario_id: string;
+  kind: string | null;
+  step_id: string | null;
+  action_summary: string;
+  risk_level: string | null;
+  reversible: boolean | null;
+  confidence_score: number | null;
+  expires_at: string | null;
+  created_at: string | null;
+};
+
+export async function listPendingApprovals(): Promise<PendingApproval[]> {
+  try {
+    const res = await fetch(`${API_URL}/approvals/pending`, FETCH_OPTS);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { approvals: PendingApproval[] };
+    return json.approvals ?? [];
+  } catch {
+    return [];
+  }
+}

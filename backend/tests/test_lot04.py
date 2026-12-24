@@ -455,3 +455,38 @@ def test_memory_injected_into_planner_context():
     last_user = llm.last_messages[-1].content if llm.last_messages else ""
     assert "Contact achat" in last_user
     assert "achats@exemple.fr" in last_user
+
+
+# ---------------------------------------------------------------------------
+# Point 7 — « À valider » centralized approval inbox
+# ---------------------------------------------------------------------------
+
+
+def test_pending_approvals_inbox():
+    client, _ = register_client()
+    other, _ = register_client()
+
+    # No pending approvals initially.
+    assert client.get("/approvals/pending").json()["approvals"] == []
+
+    # Trigger a HITL pause.
+    _, events = post_sse(
+        client, "/run",
+        {"prompt": "incident", "scenario_id": "payment_portal_incident"},
+    )
+    hitl = next(e for e in events if e["type"] == "hitl_required")
+    approval_id = hitl["payload"]["approval_id"]
+
+    inbox = client.get("/approvals/pending").json()["approvals"]
+    assert len(inbox) == 1
+    item = inbox[0]
+    assert item["approval_id"] == approval_id
+    assert item["action_summary"]
+    assert item["expires_at"]
+
+    # Org isolation: the other org sees nothing.
+    assert other.get("/approvals/pending").json()["approvals"] == []
+
+    # After approval the inbox is empty again.
+    post_sse(client, "/approve", {"approval_id": approval_id, "approved": True})
+    assert client.get("/approvals/pending").json()["approvals"] == []

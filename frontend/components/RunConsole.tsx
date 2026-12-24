@@ -7,11 +7,13 @@ import {
   checkHealth,
   getMe,
   listMissions,
+  listPendingApprovals,
   listScenarios,
   logout,
   startRun,
   type AuthUser,
   type MissionSummary,
+  type PendingApproval,
 } from "@/lib/api";
 import { I18nProvider, SCENARIO_I18N, useI18n, type Lang } from "@/lib/i18n";
 import type {
@@ -36,6 +38,7 @@ import DocumentsPanel from "./DocumentsPanel";
 import ConnectorsPanel from "./ConnectorsPanel";
 import SchedulesPanel from "./SchedulesPanel";
 import MemoryPanel from "./MemoryPanel";
+import ValidationInbox from "./ValidationInbox";
 import {
   ClarifyBlock,
   DeliverableBlock,
@@ -107,6 +110,7 @@ function Shell() {
   } | null>(null);
   // Lot 04: durable workspace — mission list survives page reloads.
   const [missions, setMissions] = useState<MissionSummary[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
   const [docRefresh, setDocRefresh] = useState(0);
 
@@ -164,9 +168,10 @@ function Shell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
-  /* Refresh the durable mission list (lot 04) on auth + after each run. */
+  /* Refresh the durable mission list + validation inbox (lot 04). */
   const refreshMissions = useCallback(() => {
     listMissions().then(setMissions);
+    listPendingApprovals().then(setPendingApprovals);
   }, []);
   useEffect(() => {
     if (user) refreshMissions();
@@ -471,6 +476,7 @@ function Shell() {
     SCENARIO_I18N[s.id]?.[lang]?.description ?? s.description;
 
   const pendingHitl = items.filter((i) => i.kind === "hitl" && i.status === "pending").length;
+  const pendingCount = Math.max(pendingHitl, pendingApprovals.length);
   const stepById = new Map((selectedScenario?.steps ?? []).map((s) => [s.step_id, s]));
 
   const scrollTo = (sel: string, openDetails = false) => {
@@ -507,10 +513,10 @@ function Shell() {
           <button
             className="nav-item"
             style={{ background: "none", border: "none", textAlign: "start", cursor: "pointer", font: "inherit" }}
-            onClick={() => scrollTo(".hitl.pending")}
+            onClick={() => scrollTo("#validation-inbox")}
           >
             ✓ {t("navValidations")}
-            {pendingHitl > 0 && <span className="nav-badge">{pendingHitl}</span>}
+            {pendingCount > 0 && <span className="nav-badge">{pendingCount}</span>}
           </button>
           <button
             className="nav-item"
@@ -604,6 +610,14 @@ function Shell() {
           </header>
 
           {error && <div className="error-banner">{error}</div>}
+
+          {/* Lot 04 — point 7: « À valider » inbox (all pending HITL) */}
+          <ValidationInbox
+            approvals={pendingApprovals}
+            busy={busy}
+            onApprove={(id) => void submitApproval(id, true)}
+            onReject={(id) => void submitApproval(id, false)}
+          />
 
           {/* Lot 04 — workspace: durable missions, resumable after reload */}
           <MissionsPanel

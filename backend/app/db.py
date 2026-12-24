@@ -417,6 +417,24 @@ def get_approval(approval_id: str) -> Approval | None:
         return row
 
 
+def list_pending_approvals(org_id: str, now: datetime) -> list[Approval]:
+    """Unconsumed, unexpired approval tokens for the org (inbox, lot 04)."""
+    with db_session() as s:
+        rows = (
+            s.query(Approval)
+            .filter(
+                Approval.org_id == org_id,
+                Approval.consumed_at.is_(None),
+                Approval.expires_at > now,
+            )
+            .order_by(Approval.created_at)
+            .all()
+        )
+        for r in rows:
+            s.expunge(r)
+        return rows
+
+
 def record_audit_entry(org_id: str, run_id: str, entry: AuditEntryOut) -> None:
     """Append one audit row. Append-only: no update/delete path exists."""
     with db_session() as s:
