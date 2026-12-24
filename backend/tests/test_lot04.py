@@ -490,3 +490,42 @@ def test_pending_approvals_inbox():
     # After approval the inbox is empty again.
     post_sse(client, "/approve", {"approval_id": approval_id, "approved": True})
     assert client.get("/approvals/pending").json()["approvals"] == []
+
+
+# ---------------------------------------------------------------------------
+# Polish demo — Arabic RTL mission + pure-Arabic scenario answer
+# ---------------------------------------------------------------------------
+
+
+def test_arabic_free_mission_produces_plan():
+    """A free-form Arabic business request must not fall back to clarification."""
+    client, _ = register_client()
+    status_code, events = post_sse(
+        client,
+        "/run",
+        {"prompt": "أريد دعم عميل VIP غاضب من مشكلة في الفاتورة", "language": "ar"},
+    )
+    assert status_code == 200
+    assert any(e["type"] == "plan" for e in events)
+    assert not any(e["type"] == "clarification" for e in events)
+    tools = [
+        s["tool"]
+        for e in events if e["type"] == "plan"
+        for s in e["payload"]["steps"]
+    ]
+    assert "connector_read" in tools
+
+
+def test_exec_digest_ar_answer_is_fully_arabic():
+    client, _ = register_client()
+    _, events = post_sse(
+        client,
+        "/run",
+        {"prompt": "rapport", "scenario_id": "exec_health_digest_ar", "language": "ar"},
+    )
+    fin = next(e for e in events if e["type"] == "final_answer")
+    answer = fin["payload"]["answer"]
+    assert "التقرير" in answer
+    # No leftover French sentence fragments in the Arabic answer.
+    assert "cette semaine" not in answer
+    assert "poursuite" not in answer

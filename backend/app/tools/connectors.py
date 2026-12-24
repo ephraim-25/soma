@@ -73,7 +73,9 @@ class ConnectorReadTool(Tool):
                     "Aucun connecteur actif pour cette organisation. "
                     "Connectez Gmail, agenda, Drive, Slack… depuis l'espace de travail."
                 ),
-                confidence_score=0.4,
+                # The read itself succeeded — "nothing connected" is a
+                # confident answer, not a failure (avoids a spurious block).
+                confidence_score=0.85,
                 confidence_rationale="Aucun connecteur OAuth connecté.",
                 evidence=["connectors:none"],
             )

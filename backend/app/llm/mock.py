@@ -128,6 +128,41 @@ class MockLLM(LLMClient):
                 }
             )
 
+        # Arabic business requests (demo RTL): customer support, mail,
+        # calendar, chat — mapped onto the connector tools (lot 04 polish).
+        if re.search(
+            r"دعم|عميل|زبون|شكوى|مشتكي|بريد|إيميل|ميل|أجندة|تقويم|"
+            r"سلاك|تيمز|درايف|ملفات|رسالة",
+            p,
+        ):
+            steps.append(
+                {"tool": "connector_read", "title": "Lire les connecteurs métier"}
+            )
+            steps.append(
+                {"tool": "exec_summary", "title": "Rédiger la réponse client"}
+            )
+        if re.search(r"أرسل|ارسل|إرسال|رد على|انشر|جاوب", p):
+            provider = (
+                "slack" if "سلاك" in p else (
+                    "microsoft_teams" if "تيمز" in p else (
+                        "google_calendar" if "أجندة" in p or "تقويم" in p else (
+                            "google_drive" if "درايف" in p else "gmail"
+                        )
+                    )
+                )
+            )
+            steps.append(
+                {
+                    "tool": "connector_write",
+                    "title": "Écrire via le connecteur (validation requise)",
+                    "params": {
+                        "provider": provider,
+                        "action": "send",
+                        "payload": "réponse au client",
+                    },
+                }
+            )
+
         if not steps:
             return {
                 "clarify": (

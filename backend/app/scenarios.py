@@ -307,9 +307,9 @@ EXEC_DIGEST_AR = ScenarioDef(
         baseline_hours=3.0,
     ),
     final_answer=(
-        "التقرير الأسبوعي جاهز: availability 99.2% cette semaine, un incident "
-        "bref sur le portail de paiement résolu en 5 minutes grâce à SOMA. "
-        "التوصية: poursuite de la supervision automatisée."
+        "التقرير الأسبوعي جاهز: نسبة التوفر 99.2% هذا الأسبوع، وتم حل "
+        "حادث قصير على بوابة الدفع خلال 5 دقائق بفضل SOMA. التوصية: "
+        "متابعة الإشراف الآلي."
     ),
     final_answers={
         "fr": (
@@ -322,6 +322,11 @@ EXEC_DIGEST_AR = ScenarioDef(
             "Weekly report ready: 99.2% availability this week, one brief "
             "payment portal incident resolved in 5 minutes thanks to SOMA. "
             "Recommendation: continue automated supervision."
+        ),
+        "ar": (
+            "التقرير الأسبوعي جاهز: نسبة التوفر 99.2% هذا الأسبوع، وتم حل "
+            "حادث قصير على بوابة الدفع خلال 5 دقائق بفضل SOMA. التوصية: "
+            "متابعة الإشراف الآلي."
         ),
     },
     sources=["metrics_query", "service_health_check", "guard_check", "exec_summary"],
