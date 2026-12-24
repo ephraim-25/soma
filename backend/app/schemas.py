@@ -162,6 +162,18 @@ class FinalAnswerPayload(BaseModel):
     roi_metrics: RoiMetrics | None = None
 
 
+class DeliverablePayload(BaseModel):
+    """A downloadable, versioned mission output (lot 04 — point 3)."""
+
+    id: str
+    run_id: str
+    kind: str = "report"
+    filename: str
+    content_type: str = "text/markdown"
+    version: int = 1
+    size: int = 0
+
+
 # ---------------------------------------------------------------------------
 # SSE events (discriminated by `type`)
 # ---------------------------------------------------------------------------
@@ -203,13 +215,20 @@ class FinalAnswerEvent(BaseModel):
     payload: FinalAnswerPayload
 
 
+class DeliverableEvent(BaseModel):
+    type: Literal["deliverable"] = "deliverable"
+    run_id: str = Field(default_factory=_run_id)
+    payload: DeliverablePayload
+
+
 SomaEvent = Annotated[
     PlanEvent
     | ToolCallEvent
     | ToolResultEvent
     | HitlRequiredEvent
     | ClarificationEvent
-    | FinalAnswerEvent,
+    | FinalAnswerEvent
+    | DeliverableEvent,
     Field(discriminator="type"),
 ]
 

@@ -46,6 +46,8 @@ from .scenarios import (
 from .schemas import (
     ApproveRequest,
     AuditVerifyOut,
+    DeliverableEvent,
+    DeliverablePayload,
     LoginRequest,
     MemberCreateRequest,
     RegisterRequest,
@@ -111,16 +113,89 @@ def _ensure_approval_row(session: RunSession) -> None:
             )
 
 
-async def _event_stream(session: RunSession) -> AsyncIterator[str]:
+def _deliverable_markdown(
+    session: RunSession, answer: str, sources: list[str]
+) -> str:
+    """Markdown body of the auto-generated mission report (lot 04 — point 3)."""
+    lines = [
+        f"# SOMA — rapport de mission `{session.run_id}`",
+        "",
+        f"- Mission : {session.prompt}",
+        f"- Statut : {session.status.value}",
+        f"- Terminé le : {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
+        "",
+        "## Réponse",
+        "",
+        answer,
+        "",
+    ]
+    if sources:
+        lines += ["## Sources", ""] + [f"- `{s}`" for s in sources] + [""]
+    lines += [
+        "## Étapes",
+        "",
+    ] + [
+        f"- `{s.step_id}` {s.defn.title} — {s.status}"
+        for s in session.steps
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _create_run_deliverable(
+    session: RunSession, answer: str, sources: list[str], created_by: str
+):
+    """Persist the final answer as a versioned downloadable deliverable."""
+    if not session.org_id or session.status != SessionStatus.DONE:
+        return None
+    content = _deliverable_markdown(session, answer, sources)
+    return db.create_deliverable(
+        org_id=session.org_id,
+        run_id=session.run_id,
+        kind="report",
+        filename=f"soma-rapport-{session.run_id[:8]}.md",
+        content_type="text/markdown",
+        content=content,
+        created_by=created_by,
+    )
+
+
+async def _event_stream(
+    session: RunSession, created_by: str = ""
+) -> AsyncIterator[str]:
     """Stream events one at a time as the orchestrator produces them.
 
     `advance()` is an async generator: each SSE frame is flushed as soon as
     the corresponding event exists (progressive streaming, lot 02). Every
     event also persists the session so a HITL pause survives restarts (lot 03).
+    A `deliverable` event is emitted just before `final_answer` when the run
+    completes — the report is already downloadable at that point (lot 04).
     """
     async for event in advance(session):
         if event.type == "hitl_required":
             await asyncio.to_thread(_ensure_approval_row, session)
+        if event.type == "final_answer":
+            row = await asyncio.to_thread(
+                _create_run_deliverable,
+                session,
+                event.payload.answer,
+                event.payload.sources,
+                created_by,
+            )
+            if row is not None:
+                yield _sse_frame(
+                    DeliverableEvent(
+                        run_id=session.run_id,
+                        payload=DeliverablePayload(
+                            id=row.id,
+                            run_id=row.run_id,
+                            kind=row.kind,
+                            filename=row.filename,
+                            content_type=row.content_type,
+                            version=row.version,
+                            size=len(row.content.encode("utf-8")),
+                        ),
+                    )
+                )
         yield _sse_frame(event)
         await asyncio.to_thread(_persist, session)
     await asyncio.to_thread(_persist, session)
@@ -131,6 +206,20 @@ async def _event_stream(session: RunSession) -> AsyncIterator[str]:
         )
         if cost > 0:
             await asyncio.to_thread(db.add_org_cost, session.org_id, cost)
+
+
+def _deliverable_out(d) -> dict:
+    return {
+        "id": d.id,
+        "run_id": d.run_id,
+        "kind": d.kind,
+        "filename": d.filename,
+        "content_type": d.content_type,
+        "version": d.version,
+        "size": d.size,
+        "created_by": d.created_by,
+        "created_at": d.created_at.isoformat() if d.created_at else None,
+    }
 
 
 @app.get("/health")
@@ -293,7 +382,7 @@ async def run(
     )
     await asyncio.to_thread(_persist, session)
     return StreamingResponse(
-        _event_stream(session),
+        _event_stream(session, created_by=f"{user.name} <{user.email}>"),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
@@ -364,7 +453,7 @@ async def approve(
         validator=validator,
     )
     return StreamingResponse(
-        _event_stream(session),
+        _event_stream(session, created_by=f"{user.name} <{user.email}>"),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
@@ -608,3 +697,31 @@ def mission_detail(run_id: str, user=Depends(current_user)) -> dict:
         "rejected": p.get("rejected", False),
         "plan_version": p.get("plan_version", 1),
     }
+
+
+@app.get("/missions/{run_id}/deliverables")
+def mission_deliverables(run_id: str, user=Depends(current_user)) -> dict:
+    """List versioned deliverables produced by a mission (lot 04 — point 3)."""
+    if not db.run_belongs_to_org(run_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown run")
+    rows = db.list_deliverables(user.org_id, run_id=run_id)
+    return {"deliverables": [_deliverable_out(d) for d in rows]}
+
+
+@app.get("/deliverables/{deliverable_id}")
+def download_deliverable(deliverable_id: str, user=Depends(current_user)) -> Response:
+    """Download a deliverable — org-scoped, attachment disposition."""
+    d = db.get_deliverable(deliverable_id, user.org_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="Unknown deliverable")
+    stem, _, ext = d.filename.rpartition(".")
+    download_name = f"{stem}-v{d.version}.{ext}" if stem else d.filename
+    return Response(
+        content=d.content.encode("utf-8"),
+        media_type=d.content_type,
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename*=UTF-8''{download_name}"
+            )
+        },
+    )

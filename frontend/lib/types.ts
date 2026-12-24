@@ -149,13 +149,39 @@ export interface FinalAnswerEvent extends EventBase<
   }
 > {}
 
+export interface DeliverableEvent extends EventBase<
+  "deliverable",
+  {
+    id: string;
+    run_id: string;
+    kind?: string;
+    filename: string;
+    content_type?: string;
+    version?: number;
+    size?: number;
+  }
+> {}
+
+export interface DeliverableSummary {
+  id: string;
+  run_id: string;
+  kind: string;
+  filename: string;
+  content_type: string;
+  version: number;
+  size: number;
+  created_by: string;
+  created_at: string | null;
+}
+
 export type SomaEvent =
   | PlanEvent
   | ToolCallEvent
   | ToolResultEvent
   | HitlRequiredEvent
   | ClarificationEvent
-  | FinalAnswerEvent;
+  | FinalAnswerEvent
+  | DeliverableEvent;
 
 export interface PlanOverrides {
   exclude_step_ids?: string[];

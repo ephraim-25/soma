@@ -4,112 +4,313 @@
   "title": "SOMA SSE Event",
   "description": "Contract for events streamed on POST /run and POST /approve (text/event-stream). Each SSE frame is `event: <type>` + `data: <payload matching one of the definitions below>`. P0 governance: agents SOMA/SOMA-OPS/SOMA-SERVICE/SOMA-GUARD, risk levels, confidence thresholds (block <0.60, HITL 0.60-0.80, auto >=0.80), structured editable plan, chained SHA-256 audit trail, live ROI metrics.",
   "oneOf": [
-    { "$ref": "#/$defs/plan" },
-    { "$ref": "#/$defs/tool_call" },
-    { "$ref": "#/$defs/tool_result" },
-    { "$ref": "#/$defs/hitl_required" },
-    { "$ref": "#/$defs/clarification" },
-    { "$ref": "#/$defs/final_answer" }
+    {
+      "$ref": "#/$defs/plan"
+    },
+    {
+      "$ref": "#/$defs/tool_call"
+    },
+    {
+      "$ref": "#/$defs/tool_result"
+    },
+    {
+      "$ref": "#/$defs/hitl_required"
+    },
+    {
+      "$ref": "#/$defs/clarification"
+    },
+    {
+      "$ref": "#/$defs/final_answer"
+    },
+    {
+      "$ref": "#/$defs/deliverable"
+    }
   ],
   "$defs": {
     "agent": {
       "type": "string",
-      "enum": ["SOMA", "SOMA-OPS", "SOMA-SERVICE", "SOMA-GUARD"]
+      "enum": [
+        "SOMA",
+        "SOMA-OPS",
+        "SOMA-SERVICE",
+        "SOMA-GUARD"
+      ]
     },
     "riskLevel": {
       "type": "string",
-      "enum": ["read", "reversible", "irreversible"]
+      "enum": [
+        "read",
+        "reversible",
+        "irreversible"
+      ]
     },
     "stepStatus": {
       "type": "string",
-      "enum": ["pending", "running", "awaiting_approval", "done", "blocked", "rejected", "failed"]
+      "enum": [
+        "pending",
+        "running",
+        "awaiting_approval",
+        "done",
+        "blocked",
+        "rejected",
+        "failed"
+      ]
     },
     "roiMetrics": {
       "type": "object",
-      "required": ["tasks_completed", "tasks_total", "hours_saved", "aed_saved", "mttr_minutes", "ai_cost_usd", "baseline_comparison"],
+      "required": [
+        "tasks_completed",
+        "tasks_total",
+        "hours_saved",
+        "aed_saved",
+        "mttr_minutes",
+        "ai_cost_usd",
+        "baseline_comparison"
+      ],
       "additionalProperties": false,
       "properties": {
-        "tasks_completed": { "type": "integer", "minimum": 0 },
-        "tasks_total": { "type": "integer", "minimum": 0 },
-        "hours_saved": { "type": "number", "minimum": 0 },
-        "aed_saved": { "type": "number", "minimum": 0 },
-        "mttr_minutes": { "type": "number", "minimum": 0 },
-        "ai_cost_usd": { "type": "number", "minimum": 0 },
-        "baseline_comparison": { "type": "object" }
+        "tasks_completed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tasks_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hours_saved": {
+          "type": "number",
+          "minimum": 0
+        },
+        "aed_saved": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mttr_minutes": {
+          "type": "number",
+          "minimum": 0
+        },
+        "ai_cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "baseline_comparison": {
+          "type": "object"
+        }
       }
     },
     "guardCheck": {
       "type": "object",
-      "required": ["checked_by", "result"],
+      "required": [
+        "checked_by",
+        "result"
+      ],
       "additionalProperties": false,
       "properties": {
-        "checked_by": { "const": "SOMA-GUARD" },
-        "result": { "type": "string", "enum": ["pass", "warn", "block"] },
-        "findings": { "type": "array", "items": { "type": "string" } },
-        "policies": { "type": "array", "items": { "type": "string" } }
+        "checked_by": {
+          "const": "SOMA-GUARD"
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "warn",
+            "block"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "humanDecision": {
       "type": "object",
-      "required": ["validator", "decision"],
+      "required": [
+        "validator",
+        "decision"
+      ],
       "additionalProperties": false,
       "properties": {
-        "validator": { "type": "string" },
-        "decision": { "type": "string", "enum": ["approved", "rejected"] },
-        "comment": { "type": ["string", "null"] }
+        "validator": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approved",
+            "rejected"
+          ]
+        },
+        "comment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "auditEntry": {
       "type": "object",
-      "required": ["index", "timestamp", "agent", "tool", "params_summary", "rationale", "evidence", "confidence_score", "confidence_rationale", "human_decision", "prev_hash", "hash"],
+      "required": [
+        "index",
+        "timestamp",
+        "agent",
+        "tool",
+        "params_summary",
+        "rationale",
+        "evidence",
+        "confidence_score",
+        "confidence_rationale",
+        "human_decision",
+        "prev_hash",
+        "hash"
+      ],
       "additionalProperties": false,
       "properties": {
-        "index": { "type": "integer", "minimum": 0 },
-        "timestamp": { "type": "string", "format": "date-time" },
-        "agent": { "$ref": "#/$defs/agent" },
-        "tool": { "type": "string", "minLength": 1 },
-        "params_summary": { "type": "object", "additionalProperties": { "type": "string" } },
-        "rationale": { "type": "string" },
-        "evidence": { "type": "array", "items": { "type": "string" } },
-        "confidence_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-        "confidence_rationale": { "type": "string" },
-        "human_decision": { "anyOf": [{ "$ref": "#/$defs/humanDecision" }, { "type": "null" }] },
-        "prev_hash": { "type": "string" },
-        "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1
+        },
+        "params_summary": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confidence_score": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "confidence_rationale": {
+          "type": "string"
+        },
+        "human_decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/humanDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prev_hash": {
+          "type": "string"
+        },
+        "hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
       }
     },
     "planStep": {
       "type": "object",
-      "required": ["step_id", "agent", "tool", "title", "risk_level", "depends_on", "status"],
+      "required": [
+        "step_id",
+        "agent",
+        "tool",
+        "title",
+        "risk_level",
+        "depends_on",
+        "status"
+      ],
       "additionalProperties": false,
       "properties": {
-        "step_id": { "type": "string", "minLength": 1 },
-        "agent": { "$ref": "#/$defs/agent" },
-        "tool": { "type": "string", "minLength": 1 },
-        "title": { "type": "string", "minLength": 1 },
-        "risk_level": { "$ref": "#/$defs/riskLevel" },
-        "depends_on": { "type": "array", "items": { "type": "string" } },
-        "status": { "$ref": "#/$defs/stepStatus" }
+        "step_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "risk_level": {
+          "$ref": "#/$defs/riskLevel"
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "$ref": "#/$defs/stepStatus"
+        }
       }
     },
     "plan": {
       "type": "object",
-      "required": ["type", "run_id", "payload"],
+      "required": [
+        "type",
+        "run_id",
+        "payload"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": { "const": "plan" },
-        "run_id": { "type": "string" },
+        "type": {
+          "const": "plan"
+        },
+        "run_id": {
+          "type": "string"
+        },
         "payload": {
           "type": "object",
-          "required": ["version", "replan", "steps"],
+          "required": [
+            "version",
+            "replan",
+            "steps"
+          ],
           "additionalProperties": false,
           "properties": {
-            "version": { "type": "integer", "minimum": 1 },
-            "replan": { "type": "boolean" },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "replan": {
+              "type": "boolean"
+            },
             "steps": {
               "type": "array",
               "minItems": 1,
-              "items": { "$ref": "#/$defs/planStep" }
+              "items": {
+                "$ref": "#/$defs/planStep"
+              }
             }
           }
         }
@@ -117,126 +318,402 @@
     },
     "tool_call": {
       "type": "object",
-      "required": ["type", "run_id", "payload"],
+      "required": [
+        "type",
+        "run_id",
+        "payload"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": { "const": "tool_call" },
-        "run_id": { "type": "string" },
+        "type": {
+          "const": "tool_call"
+        },
+        "run_id": {
+          "type": "string"
+        },
         "payload": {
           "type": "object",
-          "required": ["step_id", "agent", "tool"],
+          "required": [
+            "step_id",
+            "agent",
+            "tool"
+          ],
           "additionalProperties": false,
           "properties": {
-            "step_id": { "type": "string", "minLength": 1 },
-            "agent": { "$ref": "#/$defs/agent" },
-            "tool": { "type": "string", "minLength": 1 },
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "agent": {
+              "$ref": "#/$defs/agent"
+            },
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
             "params_summary": {
               "type": "object",
-              "additionalProperties": { "type": "string" }
+              "additionalProperties": {
+                "type": "string"
+              }
             },
-            "description": { "type": "string" }
+            "description": {
+              "type": "string"
+            }
           }
         }
       }
     },
     "tool_result": {
       "type": "object",
-      "required": ["type", "run_id", "payload"],
+      "required": [
+        "type",
+        "run_id",
+        "payload"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": { "const": "tool_result" },
-        "run_id": { "type": "string" },
+        "type": {
+          "const": "tool_result"
+        },
+        "run_id": {
+          "type": "string"
+        },
         "payload": {
           "type": "object",
-          "required": ["step_id", "agent", "tool", "summary", "confidence_score"],
+          "required": [
+            "step_id",
+            "agent",
+            "tool",
+            "summary",
+            "confidence_score"
+          ],
           "additionalProperties": false,
           "properties": {
-            "step_id": { "type": "string", "minLength": 1 },
-            "agent": { "$ref": "#/$defs/agent" },
-            "tool": { "type": "string", "minLength": 1 },
-            "summary": { "type": "string" },
-            "confidence_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-            "confidence_rationale": { "type": "string" },
-            "rationale": { "type": "string" },
-            "evidence": { "type": "array", "items": { "type": "string" } },
-            "risk_level": { "$ref": "#/$defs/riskLevel" },
-            "reversible": { "type": "boolean" },
-            "rollback_tool": { "type": ["string", "null"] },
-            "requires_approval": { "type": "boolean" },
-            "rejected": { "type": "boolean" },
-            "blocked": { "type": "boolean" },
-            "failed": { "type": "boolean" },
-            "block_reason": { "type": ["string", "null"] },
-            "guard_check": { "anyOf": [{ "$ref": "#/$defs/guardCheck" }, { "type": "null" }] },
-            "roi_metrics": { "anyOf": [{ "$ref": "#/$defs/roiMetrics" }, { "type": "null" }] }
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "agent": {
+              "$ref": "#/$defs/agent"
+            },
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
+            "summary": {
+              "type": "string"
+            },
+            "confidence_score": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "confidence_rationale": {
+              "type": "string"
+            },
+            "rationale": {
+              "type": "string"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "risk_level": {
+              "$ref": "#/$defs/riskLevel"
+            },
+            "reversible": {
+              "type": "boolean"
+            },
+            "rollback_tool": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "requires_approval": {
+              "type": "boolean"
+            },
+            "rejected": {
+              "type": "boolean"
+            },
+            "blocked": {
+              "type": "boolean"
+            },
+            "failed": {
+              "type": "boolean"
+            },
+            "block_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "guard_check": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/guardCheck"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "roi_metrics": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/roiMetrics"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           }
         }
       }
     },
     "hitl_required": {
       "type": "object",
-      "required": ["type", "run_id", "payload"],
+      "required": [
+        "type",
+        "run_id",
+        "payload"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": { "const": "hitl_required" },
-        "run_id": { "type": "string" },
+        "type": {
+          "const": "hitl_required"
+        },
+        "run_id": {
+          "type": "string"
+        },
         "payload": {
           "type": "object",
-          "required": ["approval_id", "kind", "reason", "action_summary", "confidence_score", "saved_state"],
+          "required": [
+            "approval_id",
+            "kind",
+            "reason",
+            "action_summary",
+            "confidence_score",
+            "saved_state"
+          ],
           "additionalProperties": false,
           "properties": {
-            "approval_id": { "type": "string", "minLength": 1 },
-            "kind": { "type": "string", "enum": ["confirm", "action"] },
-            "reason": { "type": "string" },
-            "action_summary": { "type": "string" },
-            "impact_summary": { "type": "string" },
-            "risk_level": { "$ref": "#/$defs/riskLevel" },
-            "reversible": { "type": "boolean" },
-            "rollback_tool": { "type": ["string", "null"] },
-            "confidence_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-            "confidence_rationale": { "type": "string" },
-            "guard_check": { "anyOf": [{ "$ref": "#/$defs/guardCheck" }, { "type": "null" }] },
-            "roi_metrics": { "anyOf": [{ "$ref": "#/$defs/roiMetrics" }, { "type": "null" }] },
-            "saved_state": { "type": "object" }
+            "approval_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "confirm",
+                "action"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "action_summary": {
+              "type": "string"
+            },
+            "impact_summary": {
+              "type": "string"
+            },
+            "risk_level": {
+              "$ref": "#/$defs/riskLevel"
+            },
+            "reversible": {
+              "type": "boolean"
+            },
+            "rollback_tool": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confidence_score": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "confidence_rationale": {
+              "type": "string"
+            },
+            "guard_check": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/guardCheck"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "roi_metrics": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/roiMetrics"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "saved_state": {
+              "type": "object"
+            }
           }
         }
       }
     },
     "clarification": {
       "type": "object",
-      "required": ["type", "run_id", "payload"],
+      "required": [
+        "type",
+        "run_id",
+        "payload"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": { "const": "clarification" },
-        "run_id": { "type": "string" },
+        "type": {
+          "const": "clarification"
+        },
+        "run_id": {
+          "type": "string"
+        },
         "payload": {
           "type": "object",
-          "required": ["question", "reason"],
+          "required": [
+            "question",
+            "reason"
+          ],
           "additionalProperties": false,
           "properties": {
-            "question": { "type": "string" },
-            "reason": { "type": "string", "enum": ["incomplete", "cannot_do", "invalid_plan"] },
-            "missing": { "type": "array", "items": { "type": "string" } }
+            "question": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "incomplete",
+                "cannot_do",
+                "invalid_plan"
+              ]
+            },
+            "missing": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         }
       }
     },
     "final_answer": {
       "type": "object",
-      "required": ["type", "run_id", "payload"],
+      "required": [
+        "type",
+        "run_id",
+        "payload"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": { "const": "final_answer" },
-        "run_id": { "type": "string" },
+        "type": {
+          "const": "final_answer"
+        },
+        "run_id": {
+          "type": "string"
+        },
         "payload": {
           "type": "object",
-          "required": ["answer", "audit_trail"],
+          "required": [
+            "answer",
+            "audit_trail"
+          ],
           "additionalProperties": false,
           "properties": {
-            "answer": { "type": "string" },
-            "sources": { "type": "array", "items": { "type": "string" } },
-            "audit_trail": { "type": "array", "items": { "$ref": "#/$defs/auditEntry" } },
-            "roi_metrics": { "anyOf": [{ "$ref": "#/$defs/roiMetrics" }, { "type": "null" }] }
+            "answer": {
+              "type": "string"
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "audit_trail": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/auditEntry"
+              }
+            },
+            "roi_metrics": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/roiMetrics"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "deliverable": {
+      "type": "object",
+      "required": [
+        "type",
+        "run_id",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "deliverable"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "id",
+            "run_id",
+            "kind",
+            "filename",
+            "version"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "filename": {
+              "type": "string"
+            },
+            "content_type": {
+              "type": "string"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         }
       }

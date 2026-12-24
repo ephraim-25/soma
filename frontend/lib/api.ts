@@ -1,4 +1,10 @@
-import type { ApproveRequest, RunRequestBody, ScenarioInfo, SomaEvent } from "./types";
+import type {
+  ApproveRequest,
+  DeliverableSummary,
+  RunRequestBody,
+  ScenarioInfo,
+  SomaEvent,
+} from "./types";
 
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -330,4 +336,34 @@ export async function uploadDocument(file: File): Promise<DocumentSummary> {
 
 export async function deleteDocument(id: string): Promise<void> {
   await fetch(`${API_URL}/documents/${id}`, { method: "DELETE", ...FETCH_OPTS });
+}
+
+// ---------------------------------------------------------------------------
+// Deliverables (lot 04 — point 3)
+// ---------------------------------------------------------------------------
+
+export async function listDeliverables(runId: string): Promise<DeliverableSummary[]> {
+  try {
+    const res = await fetch(`${API_URL}/missions/${runId}/deliverables`, FETCH_OPTS);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { deliverables: DeliverableSummary[] };
+    return json.deliverables ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function downloadDeliverable(
+  d: Pick<DeliverableSummary, "id" | "filename" | "version">,
+): Promise<void> {
+  const res = await fetch(`${API_URL}/deliverables/${d.id}`, FETCH_OPTS);
+  if (!res.ok) return;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const stem = d.filename.replace(/\.[^.]+$/, "");
+  a.href = url;
+  a.download = `${stem}-v${d.version}`;
+  a.click();
+  URL.revokeObjectURL(url);
 }

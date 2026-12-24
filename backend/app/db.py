@@ -27,8 +27,10 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     create_engine,
+    func,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session as OrmSession
@@ -148,6 +150,26 @@ class Document(Base):
     size = Column(Integer, nullable=False, default=0)
     extracted_text = Column(String, nullable=False, default="")
     uploaded_by = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
+class Deliverable(Base):
+    """Versioned mission output (lot 04 — point 3): report, minutes, letter
+    or table produced by a run. `version` increments per (run_id, kind) so
+    re-deliveries keep history. Download is org-scoped."""
+
+    __tablename__ = "deliverables"
+
+    id = Column(String(32), primary_key=True, default=_uuid)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    run_id = Column(String(64), nullable=False, index=True)
+    kind = Column(String(30), nullable=False, default="report")
+    filename = Column(String(300), nullable=False)
+    content_type = Column(String(120), nullable=False, default="text/markdown")
+    content = Column(Text, nullable=False, default="")
+    size = Column(Integer, nullable=False, default=0)
+    version = Column(Integer, nullable=False, default=1)
+    created_by = Column(String(200), nullable=False, default="")
     created_at = Column(DateTime(timezone=True), default=_now)
 
 
@@ -503,6 +525,63 @@ def delete_document(doc_id: str, org_id: str) -> bool:
         s.delete(row)
         s.commit()
         return True
+
+
+# ---------------------------------------------------------------------------
+# Deliverables (lot 04 — point 3)
+# ---------------------------------------------------------------------------
+
+
+def create_deliverable(org_id: str, run_id: str, kind: str, filename: str,
+                       content_type: str, content: str,
+                       created_by: str = "") -> Deliverable:
+    """Insert a deliverable; `version` = count of prior (run_id, kind) + 1."""
+    with db_session() as s:
+        prior = (
+            s.query(func.count(Deliverable.id))
+            .filter(Deliverable.run_id == run_id, Deliverable.kind == kind)
+            .scalar()
+            or 0
+        )
+        d = Deliverable(
+            org_id=org_id, run_id=run_id, kind=kind, filename=filename,
+            content_type=content_type, content=content,
+            size=len(content.encode("utf-8")),
+            version=prior + 1, created_by=created_by,
+        )
+        s.add(d)
+        s.commit()
+        s.refresh(d)
+        s.expunge(d)
+        return d
+
+
+def list_deliverables(org_id: str, run_id: str | None = None) -> list[Deliverable]:
+    """Metadata only — `content` is stripped to keep list payloads small."""
+    with db_session() as s:
+        q = s.query(Deliverable).filter(Deliverable.org_id == org_id)
+        if run_id is not None:
+            q = q.filter(Deliverable.run_id == run_id)
+        rows = q.order_by(Deliverable.created_at.desc()).all()
+        out = []
+        for r in rows:
+            r.content = ""
+            s.expunge(r)
+            out.append(r)
+        return out
+
+
+def get_deliverable(deliverable_id: str, org_id: str) -> Deliverable | None:
+    with db_session() as s:
+        row = (
+            s.query(Deliverable)
+            .filter(Deliverable.id == deliverable_id, Deliverable.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        s.expunge(row)
+        return row
 
 
 # ---------------------------------------------------------------------------

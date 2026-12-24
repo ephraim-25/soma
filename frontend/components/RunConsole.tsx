@@ -18,6 +18,7 @@ import type {
   AgentName,
   ChatMessage,
   ClarificationEvent,
+  DeliverableEvent,
   HitlRequiredEvent,
   PlanEvent,
   PlanOverrides,
@@ -34,12 +35,14 @@ import MissionsPanel from "./Missions";
 import DocumentsPanel from "./DocumentsPanel";
 import {
   ClarifyBlock,
+  DeliverableBlock,
   FinalBlock,
   HitlCard,
   PlanBlock,
   RoiStrip,
   ToolBlock,
   type ClarifyItem,
+  type DeliverableItem,
   type FinalItem,
   type HitlItem,
   type HitlStatus,
@@ -53,7 +56,13 @@ type PlanItem = {
   version: number;
   replan: boolean;
 };
-type ConsoleItem = PlanItem | ToolItem | HitlItem | ClarifyItem | FinalItem;
+type ConsoleItem =
+  | PlanItem
+  | ToolItem
+  | HitlItem
+  | ClarifyItem
+  | FinalItem
+  | DeliverableItem;
 
 type RunStatus = "idle" | "running" | "awaiting" | "done";
 type ServerStatus = "checking" | "ready" | "down";
@@ -301,6 +310,13 @@ function Shell() {
               reason: e.payload.reason,
               missing: e.payload.missing,
             },
+          ];
+        }
+        case "deliverable": {
+          const e = event as DeliverableEvent;
+          return [
+            ...prev,
+            { kind: "deliverable", id: nextId(), payload: e.payload },
           ];
         }
         default:
@@ -750,6 +766,8 @@ function Shell() {
                   return <ClarifyBlock key={item.id} item={item} />;
                 case "final":
                   return <FinalBlock key={item.id} item={item} />;
+                case "deliverable":
+                  return <DeliverableBlock key={item.id} item={item} />;
               }
             })}
           </div>

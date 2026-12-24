@@ -757,3 +757,63 @@ export function FinalBlock({ item }: { item: FinalItem }) {
     </div>
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* Deliverable — versioned downloadable mission output (lot 04)        */
+/* ------------------------------------------------------------------ */
+
+export interface DeliverableItem {
+  kind: "deliverable";
+  id: number;
+  payload: {
+    id: string;
+    run_id: string;
+    kind?: string;
+    filename: string;
+    version?: number;
+    size?: number;
+  };
+}
+
+export function DeliverableBlock({ item }: { item: DeliverableItem }) {
+  const { t } = useI18n();
+  const p = item.payload;
+  const [busy, setBusy] = useState(false);
+
+  const doDownload = async () => {
+    setBusy(true);
+    try {
+      const { downloadDeliverable } = await import("@/lib/api");
+      await downloadDeliverable({
+        id: p.id,
+        filename: p.filename,
+        version: p.version ?? 1,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="block">
+      <div className="block-head" style={{ cursor: "default" }}>
+        <span
+          className="tag"
+          style={{ color: "var(--status-ok)", borderColor: "var(--status-ok)" }}
+        >
+          ↓
+        </span>
+        <span>{t("deliverable")}</span>
+        <span className="mono ltr" style={{ marginInlineStart: "auto", fontSize: 11, color: "var(--muted)" }}>
+          {p.filename} · v{p.version ?? 1}
+          {p.size ? ` · ${(p.size / 1024).toFixed(1)} KB` : ""}
+        </span>
+      </div>
+      <div className="block-body">
+        <button className="btn secondary" style={{ padding: "6px 12px", fontSize: 12 }} onClick={() => void doDownload()} disabled={busy}>
+          {busy ? "…" : `⬇ ${t("download")}`}
+        </button>
+      </div>
+    </div>
+  );
+}

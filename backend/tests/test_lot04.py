@@ -180,3 +180,51 @@ def test_document_rejected_wrong_extension_and_foreign_doc():
     doc = _upload_csv(client)
     assert client.delete(f"/documents/{doc['id']}").status_code == 204
     assert client.get("/documents").json()["documents"] == []
+
+
+# ---------------------------------------------------------------------------
+# Point 3 — versioned downloadable deliverables
+# ---------------------------------------------------------------------------
+
+
+def test_completed_run_produces_downloadable_deliverable():
+    client, user = register_client()
+    status_code, events = post_sse(
+        client,
+        "/run",
+        {"prompt": "check", "scenario_id": "nominal_check", "language": "fr"},
+    )
+    assert status_code == 200
+    run_id = events[0]["run_id"]
+
+    types = [e["type"] for e in events]
+    assert "deliverable" in types
+    # Emitted just before the final answer.
+    assert types.index("deliverable") == types.index("final_answer") - 1
+
+    deliv = next(e for e in events if e["type"] == "deliverable")["payload"]
+    assert deliv["version"] == 1
+    assert deliv["filename"].endswith(".md")
+
+    listed = client.get(f"/missions/{run_id}/deliverables").json()["deliverables"]
+    assert [d["id"] for d in listed] == [deliv["id"]]
+
+    r = client.get(f"/deliverables/{deliv['id']}")
+    assert r.status_code == 200
+    assert "attachment" in r.headers["content-disposition"]
+    assert "v1" in r.headers["content-disposition"]
+    assert "SOMA" in r.text and run_id[:8] in r.text
+
+
+def test_deliverable_is_org_scoped():
+    client, _ = register_client()
+    other, _ = register_client()
+    _, events = post_sse(
+        client, "/run",
+        {"prompt": "check", "scenario_id": "nominal_check"},
+    )
+    deliv_id = next(e for e in events if e["type"] == "deliverable")["payload"]["id"]
+    run_id = events[0]["run_id"]
+
+    assert other.get(f"/deliverables/{deliv_id}").status_code == 404
+    assert other.get(f"/missions/{run_id}/deliverables").status_code == 404
