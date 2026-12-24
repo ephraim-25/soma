@@ -155,8 +155,23 @@ _factories: dict[str, sessionmaker[OrmSession]] = {}
 _schema_ready: set[str] = set()
 
 
+def normalize_database_url(url: str) -> str:
+    """Normalise l'URL pour SQLAlchemy.
+
+    Vercel/Neon fournissent `postgres://` ou `postgresql://` — SQLAlchemy
+    exige un dialecte explicite, donc on force `postgresql+psycopg://`
+    (driver psycopg 3, déjà dans requirements.txt). SQLite et les URLs
+    déjà qualifiées (`postgresql+psycopg://`, `sqlite:///`) passent telles
+    quelles. Le fallback local reste `sqlite:///./soma.db`.
+    """
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
 def get_engine() -> Engine:
-    url = get_settings().database_url
+    url = normalize_database_url(get_settings().database_url)
     if url not in _engines:
         kwargs: dict[str, Any] = {}
         if url.startswith("sqlite"):
@@ -166,7 +181,7 @@ def get_engine() -> Engine:
 
 
 def _factory() -> sessionmaker[OrmSession]:
-    url = get_settings().database_url
+    url = normalize_database_url(get_settings().database_url)
     if url not in _factories:
         _factories[url] = sessionmaker(bind=get_engine(), expire_on_commit=False)
     return _factories[url]
@@ -175,7 +190,7 @@ def _factory() -> sessionmaker[OrmSession]:
 def db_session() -> OrmSession:
     """Short-lived session. Ensures schema exists on first use (lazy init so
     TestClient without lifespan still works)."""
-    url = get_settings().database_url
+    url = normalize_database_url(get_settings().database_url)
     if url not in _schema_ready:
         Base.metadata.create_all(get_engine())
         _schema_ready.add(url)
