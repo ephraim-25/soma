@@ -184,6 +184,7 @@ export interface RunRequestBody {
   plan_overrides?: PlanOverrides | null;
   history?: ChatMessage[];
   parent_run_id?: string | null;
+  document_ids?: string[];
 }
 
 export interface ApproveRequest {

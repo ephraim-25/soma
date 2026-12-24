@@ -15,10 +15,16 @@ def _load_tools(mode: str) -> dict[str, Tool]:
     if mode == "live":
         from .live.tools import build_live_tools
 
-        return build_live_tools()
-    from .mocks.tools import build_mock_tools
+        tools = build_live_tools()
+    else:
+        from .mocks.tools import build_mock_tools
 
-    return build_mock_tools()
+        tools = build_mock_tools()
+    # Real read tool available in both modes (lot 04 — uploaded documents).
+    from .docs import DocumentReadTool
+
+    tools["document_read"] = DocumentReadTool()
+    return tools
 
 
 @lru_cache

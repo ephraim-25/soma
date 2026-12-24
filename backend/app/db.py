@@ -135,6 +135,22 @@ class AuditRow(Base):
     hash = Column(String(64), nullable=False)
 
 
+class Document(Base):
+    """Uploaded file (lot 04 — point 2): PDF/Word/Excel/CSV, text extracted
+    at upload time so the agent can read and cite it."""
+
+    __tablename__ = "documents"
+
+    id = Column(String(32), primary_key=True, default=_uuid)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
+    filename = Column(String(300), nullable=False)
+    content_type = Column(String(120), nullable=False, default="application/octet-stream")
+    size = Column(Integer, nullable=False, default=0)
+    extracted_text = Column(String, nullable=False, default="")
+    uploaded_by = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
 class OrgUsage(Base):
     """Monthly real LLM spend per organisation (cost cap, lot 03)."""
 
@@ -421,6 +437,72 @@ def get_org_cost(org_id: str) -> float:
             .one_or_none()
         )
         return float(row.cost_usd) if row else 0.0
+
+
+# ---------------------------------------------------------------------------
+# Documents (lot 04 — point 2)
+# ---------------------------------------------------------------------------
+
+MAX_EXTRACTED_CHARS = 100_000
+
+
+def create_document(org_id: str, filename: str, content_type: str, size: int,
+                    extracted_text: str, uploaded_by: str) -> Document:
+    with db_session() as s:
+        doc = Document(
+            org_id=org_id, filename=filename, content_type=content_type,
+            size=size, extracted_text=extracted_text[:MAX_EXTRACTED_CHARS],
+            uploaded_by=uploaded_by,
+        )
+        s.add(doc)
+        s.commit()
+        s.refresh(doc)
+        s.expunge(doc)
+        return doc
+
+
+def list_documents(org_id: str, ids: list[str] | None = None,
+                   with_text: bool = False) -> list[Document]:
+    with db_session() as s:
+        q = s.query(Document).filter(Document.org_id == org_id)
+        if ids is not None:
+            q = q.filter(Document.id.in_(ids))
+        q = q.order_by(Document.created_at.desc())
+        rows = q.all()
+        out = []
+        for r in rows:
+            if not with_text:
+                r.extracted_text = ""
+            s.expunge(r)
+            out.append(r)
+        return out
+
+
+def get_document(doc_id: str, org_id: str) -> Document | None:
+    with db_session() as s:
+        row = (
+            s.query(Document)
+            .filter(Document.id == doc_id, Document.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        s.expunge(row)
+        return row
+
+
+def delete_document(doc_id: str, org_id: str) -> bool:
+    with db_session() as s:
+        row = (
+            s.query(Document)
+            .filter(Document.id == doc_id, Document.org_id == org_id)
+            .one_or_none()
+        )
+        if row is None:
+            return False
+        s.delete(row)
+        s.commit()
+        return True
 
 
 # ---------------------------------------------------------------------------

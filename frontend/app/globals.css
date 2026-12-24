@@ -946,3 +946,66 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---- Documents workspace (lot 04 — point 2) ---- */
+.docs-panel {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.panel-head h2 {
+  font-size: 13px;
+  margin: 0;
+  flex: 1;
+}
+.btn.small {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.doc-err {
+  color: #b91c1c;
+  font-size: 12px;
+  margin: 4px 0;
+}
+.doc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.doc-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+.doc-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.doc-name {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doc-meta {
+  font-size: 10px;
+  white-space: nowrap;
+}

@@ -16,11 +16,11 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from . import db
+from . import db, documents
 from .audit import verify_chain
 from .auth import (
     clear_session_cookie,
@@ -148,6 +148,19 @@ def scenarios(_: object = Depends(current_user)) -> dict:
     }
 
 
+def _validate_document_ids(org_id: str, ids: list[str]) -> list[str]:
+    """Ensure every attached document belongs to the caller's org."""
+    unique = list(dict.fromkeys(ids))
+    found = {d.id for d in db.list_documents(org_id, ids=unique)}
+    missing = [i for i in unique if i not in found]
+    if missing:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Document(s) inconnu(s) ou d'une autre organisation : {missing}",
+        )
+    return unique
+
+
 def _dynamic_scenario(outcome: PlanOutcome, prompt: str) -> ScenarioDef:
     """Wrap an LLM-built plan into a ScenarioDef so the orchestrator is
     scenario-agnostic (lot 02). Agent/risk come from tool metadata only."""
@@ -245,6 +258,22 @@ async def run(
                 "reason": outcome.reason,
                 "missing": outcome.missing,
             }
+
+    # Lot 04 — point 2: attached documents are read first, cited as sources.
+    if body.document_ids and step_defs:
+        ids = await asyncio.to_thread(
+            _validate_document_ids, user.org_id, body.document_ids
+        )
+        step_defs = [
+            StepDef(
+                step_id="doc_read",
+                agent="SOMA-OPS",
+                tool="document_read",
+                title="Lire les documents joints",
+                risk_level="read",
+                params={"document_ids": ids},
+            )
+        ] + step_defs
 
     session = store.create(
         RunSession(
@@ -436,6 +465,80 @@ def audit_verify(run_id: str, user=Depends(current_user)) -> AuditVerifyOut:
     entries = db.get_audit_entries(run_id, user.org_id)
     result = verify_chain(entries)
     return AuditVerifyOut(run_id=run_id, **result)
+
+
+# ---------------------------------------------------------------------------
+# Documents (lot 04 — point 2): upload / list / delete, org-scoped.
+# ---------------------------------------------------------------------------
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _doc_out(d: "db.Document", with_text: bool = False) -> dict:
+    out = {
+        "id": d.id,
+        "filename": d.filename,
+        "content_type": d.content_type,
+        "size": d.size,
+        "uploaded_by": d.uploaded_by,
+        "created_at": d.created_at.isoformat() if d.created_at else None,
+        "extracted_chars": len(d.extracted_text or ""),
+    }
+    if with_text:
+        out["extracted_text"] = d.extracted_text
+    return out
+
+
+@app.post("/documents", status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    file: UploadFile = File(...), user=Depends(current_user)
+) -> dict:
+    """Deposit a PDF/Word/Excel/CSV file; text is extracted for the agent."""
+    filename = file.filename or "document"
+    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in documents.ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Type non supporté '{ext or filename}'. "
+            f"Acceptés : {sorted(documents.ALLOWED_EXTENSIONS)}",
+        )
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Fichier > 10 Mo")
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Fichier vide")
+    text = await asyncio.to_thread(documents.extract_text, filename, data)
+    doc = await asyncio.to_thread(
+        db.create_document,
+        user.org_id,
+        filename,
+        file.content_type or "application/octet-stream",
+        len(data),
+        text,
+        f"{user.name} <{user.email}>",
+    )
+    return _doc_out(doc)
+
+
+@app.get("/documents")
+def list_documents(user=Depends(current_user)) -> dict:
+    rows = db.list_documents(user.org_id)
+    return {"documents": [_doc_out(d) for d in rows]}
+
+
+@app.get("/documents/{doc_id}")
+def document_detail(doc_id: str, user=Depends(current_user)) -> dict:
+    doc = db.get_document(doc_id, user.org_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Unknown document")
+    return _doc_out(doc, with_text=True)
+
+
+@app.delete("/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_document(doc_id: str, user=Depends(current_user)) -> Response:
+    if not db.delete_document(doc_id, user.org_id):
+        raise HTTPException(status_code=404, detail="Unknown document")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ---------------------------------------------------------------------------

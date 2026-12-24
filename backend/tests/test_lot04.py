@@ -112,3 +112,71 @@ def test_mission_detail_requires_auth():
     anon = TestClient(app)
     assert anon.get("/missions").status_code == 401
     assert anon.get("/missions/abc").status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Point 2 — uploaded documents read & cited by the agent
+# ---------------------------------------------------------------------------
+
+
+def _upload_csv(client: TestClient, content: str = "name,role\nAda,CTO\n") -> dict:
+    r = client.post(
+        "/documents",
+        files={"file": ("equipe.csv", content.encode("utf-8"), "text/csv")},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_upload_and_run_reads_document_with_citation():
+    client, _ = register_client()
+    doc = _upload_csv(client)
+    assert doc["extracted_chars"] > 0
+
+    status, events = post_sse(
+        client, "/run",
+        {
+            "prompt": "analyse l'équipe",
+            "scenario_id": "nominal_check",
+            "language": "fr",
+            "document_ids": [doc["id"]],
+        },
+    )
+    assert status == 200
+    plan = next(e for e in events if e["type"] == "plan")
+    tools = [s["tool"] for s in plan["payload"]["steps"]]
+    assert tools[0] == "document_read"
+
+    result = next(
+        e for e in events
+        if e["type"] == "tool_result" and e["payload"]["tool"] == "document_read"
+    )
+    assert "equipe.csv" in result["payload"]["summary"]
+    assert any("equipe.csv" in ev for ev in result["payload"]["evidence"])
+
+
+def test_document_rejected_wrong_extension_and_foreign_doc():
+    client, _ = register_client()
+    other, _ = register_client()
+    foreign = _upload_csv(other)
+
+    bad = client.post(
+        "/documents",
+        files={"file": ("virus.exe", b"MZ", "application/octet-stream")},
+    )
+    assert bad.status_code == 400
+
+    status, _ = post_sse(
+        client, "/run",
+        {
+            "prompt": "test",
+            "scenario_id": "nominal_check",
+            "document_ids": [foreign["id"]],
+        },
+    )
+    assert status == 400
+
+    # Own document can be deleted.
+    doc = _upload_csv(client)
+    assert client.delete(f"/documents/{doc['id']}").status_code == 204
+    assert client.get("/documents").json()["documents"] == []

@@ -281,3 +281,53 @@ export async function getMission(runId: string): Promise<MissionDetail | null> {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Documents (lot 04 — point 2)
+// ---------------------------------------------------------------------------
+
+export type DocumentSummary = {
+  id: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  uploaded_by: string;
+  created_at: string | null;
+  extracted_chars: number;
+};
+
+export async function listDocuments(): Promise<DocumentSummary[]> {
+  try {
+    const res = await fetch(`${API_URL}/documents`, FETCH_OPTS);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { documents: DocumentSummary[] };
+    return json.documents ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function uploadDocument(file: File): Promise<DocumentSummary> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_URL}/documents`, {
+    method: "POST",
+    body: form,
+    ...FETCH_OPTS,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const json = (await res.json()) as { detail?: string };
+      if (json.detail) detail = json.detail;
+    } catch {
+      /* non-JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return (await res.json()) as DocumentSummary;
+}
+
+export async function deleteDocument(id: string): Promise<void> {
+  await fetch(`${API_URL}/documents/${id}`, { method: "DELETE", ...FETCH_OPTS });
+}

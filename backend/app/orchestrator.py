@@ -336,6 +336,7 @@ async def _resolve_pending(session: RunSession) -> AsyncIterator[SomaEvent]:
                     **(session.action_params or {}),
                     "scenario_id": session.scenario_id,
                     "prompt": session.prompt,
+                    "org_id": session.org_id,
                 }
                 yield _tool_call_event(
                     session, rt, exec_tool.description,
@@ -526,6 +527,7 @@ async def advance(session: RunSession) -> AsyncIterator[SomaEvent]:
             **rt.defn.params,
             "scenario_id": session.scenario_id,
             "prompt": session.prompt,
+            "org_id": session.org_id,
         }
         rt.status = "running"
         agent = _agent(rt.defn)

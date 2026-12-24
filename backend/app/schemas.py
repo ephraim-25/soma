@@ -247,6 +247,8 @@ class RunRequest(BaseModel):
     # Conversation support: previous turns + optional parent mission.
     history: list[ChatMessage] = Field(default_factory=list, max_length=50)
     parent_run_id: str | None = None
+    # Uploaded documents to read at the start of the run (lot 04 — point 2).
+    document_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 class ApproveRequest(BaseModel):

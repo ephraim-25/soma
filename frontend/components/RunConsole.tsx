@@ -31,6 +31,7 @@ import type {
 } from "@/lib/types";
 import AuthScreen from "./Auth";
 import MissionsPanel from "./Missions";
+import DocumentsPanel from "./DocumentsPanel";
 import {
   ClarifyBlock,
   FinalBlock,
@@ -94,6 +95,8 @@ function Shell() {
   } | null>(null);
   // Lot 04: durable workspace — mission list survives page reloads.
   const [missions, setMissions] = useState<MissionSummary[]>([]);
+  const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
+  const [docRefresh, setDocRefresh] = useState(0);
 
   const idRef = useRef(0);
   const nextId = () => ++idRef.current;
@@ -328,6 +331,7 @@ function Shell() {
           plan_overrides: overrides,
           history,
           parent_run_id: parentRunId,
+          document_ids: selectedDocs.size ? [...selectedDocs] : undefined,
         },
         handleEvent,
       );
@@ -588,6 +592,20 @@ function Shell() {
             busy={busy}
             onApprove={(id) => void submitApproval(id, true)}
             onReject={(id) => void submitApproval(id, false)}
+          />
+
+          {/* Lot 04 — point 2: documents attachés à la prochaine mission */}
+          <DocumentsPanel
+            selected={selectedDocs}
+            refreshKey={docRefresh}
+            onToggle={(id) =>
+              setSelectedDocs((prev) => {
+                const next = new Set(prev);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                return next;
+              })
+            }
           />
 
           <div className="prompt-bar">
