@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     llm_monthly_cost_cap_usd: float = 25.0
     # Set true when serving over HTTPS so the session cookie is Secure.
     auth_cookie_secure: bool = False
+    # SameSite for the session cookie. None (default) = auto-detect:
+    # cross-site HTTPS front/back (e.g. two *.vercel.app domains) gets
+    # "none"+Secure, same-site/local stays "lax". Override with
+    # AUTH_COOKIE_SAMESITE=lax|strict|none if needed.
+    auth_cookie_samesite: Literal["lax", "strict", "none"] | None = None
 
     # Connectors (lot 04 — point 4): "mock" simulates OAuth grants with demo
     # data so the demo/tests stay offline; "oauth" requires per-provider app

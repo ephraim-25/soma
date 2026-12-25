@@ -503,7 +503,7 @@ def _check_email(email: str) -> str:
 
 
 @app.post("/auth/register", status_code=status.HTTP_201_CREATED)
-def auth_register(body: RegisterRequest, response: Response) -> UserOut:
+def auth_register(body: RegisterRequest, request: Request, response: Response) -> UserOut:
     """Create an organisation and its first admin account, then log in."""
     email = _check_email(body.email)
     if db.get_user_by_email(email) is not None:
@@ -512,18 +512,18 @@ def auth_register(body: RegisterRequest, response: Response) -> UserOut:
         body.org_name.strip(), body.name.strip(), email, hash_password(body.password)
     )
     token = db.create_auth_session(user, get_settings().session_ttl_hours)
-    set_session_cookie(response, token)
+    set_session_cookie(response, token, request)
     return user_out(user)
 
 
 @app.post("/auth/login")
-def auth_login(body: LoginRequest, response: Response) -> UserOut:
+def auth_login(body: LoginRequest, request: Request, response: Response) -> UserOut:
     email = _check_email(body.email)
     user = db.get_user_by_email(email)
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Identifiants invalides")
     token = db.create_auth_session(user, get_settings().session_ttl_hours)
-    set_session_cookie(response, token)
+    set_session_cookie(response, token, request)
     return user_out(user)
 
 
@@ -532,7 +532,7 @@ def auth_logout(request: Request, response: Response) -> dict[str, str]:
     token = request.cookies.get("soma_session")
     if token:
         db.delete_auth_session(token)
-    clear_session_cookie(response)
+    clear_session_cookie(response, request)
     return {"status": "logged_out"}
 
 

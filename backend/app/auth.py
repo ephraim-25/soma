@@ -8,6 +8,7 @@
 
 import time
 from collections import defaultdict, deque
+from urllib.parse import urlparse
 
 from fastapi import Depends, HTTPException, Request, Response, status
 
@@ -20,21 +21,61 @@ COOKIE_NAME = "soma_session"
 APPROVER_ROLES = ("admin", "manager")
 
 
-def set_session_cookie(response: Response, token: str) -> None:
+def _cookie_flags(request: Request | None) -> tuple[str, bool]:
+    """Return (samesite, secure) for the session cookie.
+
+    Cross-site deployments — frontend and backend on different hosts, e.g.
+    two *.vercel.app domains (vercel.app is a public suffix, so each subdomain
+    is its own site) — require SameSite=None + Secure, otherwise the browser
+    drops the cookie on credentialed fetches and every endpoint returns 401.
+    Detected automatically from the Origin header; AUTH_COOKIE_SAMESITE
+    overrides. No Domain attribute: host-only cookie on the API domain.
+    """
     settings = get_settings()
+    samesite = settings.auth_cookie_samesite
+    # Behind Vercel the TLS is terminated at the edge: honour
+    # X-Forwarded-Proto so secure/SameSite=None is still applied.
+    scheme = (
+        request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+        if request is not None
+        else "http"
+    )
+    secure = settings.auth_cookie_secure or scheme == "https"
+
+    if samesite is None:
+        origin = request.headers.get("origin") if request is not None else None
+        cross_site = False
+        if origin:
+            try:
+                cross_site = (
+                    urlparse(origin).hostname != request.url.hostname  # type: ignore[union-attr]
+                )
+            except ValueError:
+                cross_site = False
+        samesite = "none" if (cross_site and scheme == "https") else "lax"
+    if samesite == "none":
+        secure = True
+    return samesite, secure
+
+
+def set_session_cookie(response: Response, token: str, request: Request | None = None) -> None:
+    samesite, secure = _cookie_flags(request)
     response.set_cookie(
         COOKIE_NAME,
         token,
-        max_age=settings.session_ttl_hours * 3600,
+        max_age=get_settings().session_ttl_hours * 3600,
         httponly=True,
-        samesite="lax",
-        secure=settings.auth_cookie_secure,
+        samesite=samesite,  # type: ignore[arg-type]
+        secure=secure,
         path="/",
     )
 
 
-def clear_session_cookie(response: Response) -> None:
-    response.delete_cookie(COOKIE_NAME, path="/")
+def clear_session_cookie(response: Response, request: Request | None = None) -> None:
+    samesite, secure = _cookie_flags(request)
+    response.delete_cookie(
+        COOKIE_NAME, path="/", samesite=samesite, secure=secure  # type: ignore[arg-type]
+    )
 
 
 def current_user(request: Request) -> User:
